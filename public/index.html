@@ -8,6 +8,14 @@
     <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png?v=2" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.json" />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('notifme_theme') || 'dark';
+          document.documentElement.dataset.theme = t;
+        } catch (e) {}
+      })();
+    </script>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
@@ -37,6 +45,7 @@
           <img src="/logo-64.png" alt="NotifMe" class="topbar-logo" width="32" height="32" />
         </a>
         <div class="topbar-actions">
+          <button id="btn-theme-toggle" class="btn btn-secondary" type="button">Light</button>
           <button id="btn-enable-push" class="btn btn-secondary">Browser Push</button>
           <button id="btn-new-monitor" class="btn btn-primary">+ Monitor</button>
           <button id="btn-logout" class="btn btn-ghost hidden">Logout</button>

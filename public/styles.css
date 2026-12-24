@@ -17,7 +17,74 @@
   --ph-orange: #f15a24;
   --ph-blue: #5ca0ff;
   --ph-green: #73a752;
+  --btn-bg: #252622;
+  --btn-hover: #2e302b;
+  --danger-bg: #2d1814;
+  --danger-hover: #3b1f1a;
+  --danger-fg: #ff987e;
+  --danger-border: #7d3627;
+  --danger-lip: #160a08;
+  --badge-true-bg: #1f3318;
+  --badge-true-fg: #9cd67a;
+  --badge-true-border: #4f7a38;
+  --badge-false-bg: #2c2414;
+  --badge-false-fg: #f7b844;
+  --badge-false-border: #8f630a;
+  --badge-err-bg: #351b16;
+  --badge-err-fg: #ff8e72;
+  --badge-err-border: #8a3826;
+  --cand-active-bg: #2c2414;
+  --cand-active-fg: #f7a501;
+  --focus-ring: #5ca0ff33;
+  --modal-backdrop: rgba(0, 0, 0, 0.72);
+  --modal-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.65);
+  --toast-bg: #252622;
+  --toast-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+:root[data-theme='light'] {
+  --bg: #e5e7df;
+  --bg-subtle: #e9eae3;
+  --surface: #fdfdf9;
+  --surface-2: #f4f4ee;
+  --surface-3: #f1f1ec;
+  --border: #c1c3b8;
+  --border-soft: #d2d3ca;
+  --border-strong: #9fa396;
+  --lip: #d2d4c9;
+  --text: #151515;
+  --muted: #686b61;
+  --ph-yellow: #f7a501;
+  --ph-yellow-hover: #eea022;
+  --ph-yellow-border: #bb7f07;
+  --ph-yellow-lip: #bc8004;
+  --ph-orange: #f15a24;
+  --ph-blue: #2f80ff;
+  --ph-green: #73a752;
+  --btn-bg: #fdfdf9;
+  --btn-hover: #f4f4ee;
+  --danger-bg: #fdf5f3;
+  --danger-hover: #fbe8e3;
+  --danger-fg: #b43612;
+  --danger-border: #eeaa9c;
+  --danger-lip: #e6cdc7;
+  --badge-true-bg: #eaf4e2;
+  --badge-true-fg: #2f5e1a;
+  --badge-true-border: #73a752;
+  --badge-false-bg: #f7a5011a;
+  --badge-false-fg: #7c5300;
+  --badge-false-border: #bb7f07;
+  --badge-err-bg: #fdf0ed;
+  --badge-err-fg: #b43612;
+  --badge-err-border: #eeaa9c;
+  --cand-active-bg: #f7a5011a;
+  --cand-active-fg: #151515;
+  --focus-ring: #2f80ff26;
+  --modal-backdrop: rgba(21, 21, 21, 0.48);
+  --modal-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.28);
+  --toast-bg: #fdfdf9;
+  --toast-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
 }
 
 * {
@@ -321,9 +388,9 @@ code {
 
 .candidate-btn:hover,
 .candidate-btn.active {
-  color: var(--ph-yellow);
+  color: var(--cand-active-fg);
   border-color: var(--ph-yellow-border);
-  background: #2c2414;
+  background: var(--cand-active-bg);
 }
 
 /* Cards */
@@ -418,15 +485,15 @@ code {
 }
 
 .badge-solid {
-  background: #1f3318;
-  color: #9cd67a;
-  border-color: #4f7a38;
+  background: var(--badge-true-bg);
+  color: var(--badge-true-fg);
+  border-color: var(--badge-true-border);
 }
 
 .badge-outline {
-  background: #2c2414;
-  color: #f7b844;
-  border-color: #8f630a;
+  background: var(--badge-false-bg);
+  color: var(--badge-false-fg);
+  border-color: var(--badge-false-border);
 }
 
 .badge-muted {
@@ -436,9 +503,9 @@ code {
 }
 
 .badge-error {
-  background: #351b16;
-  color: #ff8e72;
-  border-color: #8a3826;
+  background: var(--badge-err-bg);
+  color: var(--badge-err-fg);
+  border-color: var(--badge-err-border);
 }
 
 /* Tactile PostHog Buttons */
@@ -454,14 +521,14 @@ code {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  background: var(--surface-2);
+  background: var(--btn-bg);
   color: var(--text);
   box-shadow: 0 2px 0 var(--lip);
   transition: transform 0.08s ease, box-shadow 0.08s ease, background 0.12s ease;
 }
 
 .btn:hover:not(:disabled) {
-  background: #2e302b;
+  background: var(--btn-hover);
   border-color: var(--border-strong);
 }
 
@@ -497,7 +564,7 @@ code {
 }
 
 .btn-secondary {
-  background: var(--surface-2);
+  background: var(--btn-bg);
   color: var(--text);
   border-color: var(--border);
 }
@@ -511,19 +578,19 @@ code {
 
 .btn-ghost:hover:not(:disabled) {
   color: var(--text);
-  background: var(--surface-2);
+  background: var(--btn-hover);
   border-color: var(--border);
 }
 
 .btn-danger {
-  background: #2d1814;
-  color: #ff987e;
-  border-color: #7d3627;
-  box-shadow: 0 2px 0 #160a08;
+  background: var(--danger-bg);
+  color: var(--danger-fg);
+  border-color: var(--danger-border);
+  box-shadow: 0 2px 0 var(--danger-lip);
 }
 
 .btn-danger:hover:not(:disabled) {
-  background: #3b1f1a;
+  background: var(--danger-hover);
   border-color: var(--ph-orange);
 }
 
@@ -532,7 +599,7 @@ code {
 }
 
 .icon-btn {
-  background: var(--surface-2);
+  background: var(--btn-bg);
   border: 1px solid var(--border);
   border-radius: 4px;
   color: var(--muted);
@@ -547,7 +614,7 @@ code {
 .icon-btn:hover {
   color: var(--text);
   border-color: var(--border-strong);
-  background: #2e302b;
+  background: var(--btn-hover);
 }
 
 /* Forms */
@@ -572,7 +639,7 @@ select:focus,
 textarea:focus {
   outline: none;
   border-color: var(--ph-blue);
-  box-shadow: 0 0 0 2px #5ca0ff33;
+  box-shadow: 0 0 0 2px var(--focus-ring);
 }
 
 .field {
@@ -688,7 +755,7 @@ textarea:focus {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.72);
+  background: var(--modal-backdrop);
 }
 
 .modal-dialog {
@@ -699,7 +766,7 @@ textarea:focus {
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: 8px;
-  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.65);
+  box-shadow: var(--modal-shadow);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -872,7 +939,7 @@ th {
 
 .error-text {
   font-family: var(--mono);
-  color: #ff8e72;
+  color: var(--badge-err-fg);
   font-size: 11px;
 }
 
@@ -888,11 +955,11 @@ th {
 }
 
 .toast {
-  background: var(--surface-2);
+  background: var(--toast-bg);
   border: 1px solid var(--border-strong);
   border-left: 4px solid var(--ph-green);
   border-radius: 6px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--toast-shadow);
   color: var(--text);
   padding: 9px 13px;
   font-family: var(--mono);
