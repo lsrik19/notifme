@@ -60,6 +60,20 @@
         </nav>
 
         <section id="tab-monitors" class="tab-panel active">
+          <div class="toolbar">
+            <input id="monitor-search" type="text" placeholder="Filter monitors..." class="toolbar-search" />
+            <select id="monitor-status-filter" class="toolbar-select">
+              <option value="all">ALL</option>
+              <option value="true">TRUE</option>
+              <option value="false">FALSE</option>
+              <option value="error">ERR</option>
+              <option value="paused">PAUSED</option>
+            </select>
+            <button id="btn-check-all" class="btn btn-secondary btn-sm">Check All</button>
+            <button id="btn-export" class="btn btn-secondary btn-sm">Export</button>
+            <button id="btn-import" class="btn btn-secondary btn-sm">Import</button>
+            <input id="import-file" type="file" accept="application/json" class="hidden" />
+          </div>
           <div id="monitors-empty" class="empty-state hidden">
             <p>No monitors.</p>
           </div>
@@ -229,20 +243,40 @@
                 </div>
 
                 <div class="field">
+                  <div class="inline-header">
+                    <label>Extra Rules</label>
+                    <div class="inline-controls">
+                      <select id="m-rules-logic" class="w-110">
+                        <option value="AND">Match ALL (AND)</option>
+                        <option value="OR">Match ANY (OR)</option>
+                      </select>
+                      <button type="button" id="btn-add-rule" class="btn btn-secondary btn-sm">+ Rule</button>
+                    </div>
+                  </div>
+                  <div id="m-extra-rules" class="extra-rules-list"></div>
+                </div>
+
+                <div class="field">
                   <label>Channels</label>
                   <div id="m-channels-boxes" class="checkbox-list"></div>
                 </div>
 
                 <details class="advanced-details">
-                  <summary>Message / Case</summary>
+                  <summary>Message / Case / Recovery</summary>
                   <div class="field">
                     <label for="m-message-template">Template ({{name}}, {{value}}, {{previous}}, {{url}})</label>
                     <textarea id="m-message-template" rows="2"></textarea>
                   </div>
-                  <label class="checkbox-inline">
-                    <input type="checkbox" id="m-case-sensitive" />
-                    Case sensitive
-                  </label>
+                  <div class="field-row">
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="m-case-sensitive" />
+                      Case sensitive
+                    </label>
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="m-notify-recovery" />
+                      Notify on recovery (True -&gt; False)
+                    </label>
+                  </div>
                 </details>
               </div>
             </div>

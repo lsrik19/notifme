@@ -182,6 +182,129 @@ test('end-to-end: auth, page inspect, condition transition, and signed webhook d
     assert.equal(logs.length, 1);
     assert.equal(logs[0].success, true);
     assert.equal(logs[0].monitorName, 'Stock Watch');
+
+    // 9. Clone and Export/Import roundtrip
+    const cloneRes = await app.request(`/api/monitors/${monitor.id}/clone`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: '{}',
+    });
+    assert.equal(cloneRes.status, 201);
+    const { monitor: cloned } = (await cloneRes.json()) as { monitor: { name: string; enabled: boolean } };
+    assert.equal(cloned.name, 'Stock Watch (Copy)');
+    assert.equal(cloned.enabled, false);
+
+    const exportRes = await app.request('/api/export', { headers: authHeaders });
+    assert.equal(exportRes.status, 200);
+    const exported = (await exportRes.json()) as { channels: unknown[]; monitors: unknown[] };
+    assert.equal(exported.channels.length, 1);
+    assert.equal(exported.monitors.length, 2);
+  } finally {
+    db.close();
+    targetSite.server.close();
+    webhookSite.server.close();
+  }
+});
+
+test('multi-rule OR evaluation and retry on notification failure', async () => {
+  let xsAvailable = false;
+  let sAvailable = false;
+  const targetSite = await startHttpServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.end(
+      `<script>window.__myx={"sizes":[{"label":"XS","available":${xsAvailable}},{"label":"S","available":${sAvailable}}]}</script>`
+    );
+  });
+
+  let webhookFail = true;
+  let webhookHits = 0;
+  const webhookSite = await startHttpServer((_req, res) => {
+    webhookHits++;
+    if (webhookFail) {
+      res.writeHead(500);
+      res.end('fail');
+      return;
+    }
+    res.writeHead(200);
+    res.end('ok');
+  });
+
+  const config: AppConfig = {
+    port: 0,
+    host: '127.0.0.1',
+    dbPath: ':memory:',
+    adminPassword: null,
+    sessionSecret: 'test-secret',
+    allowPrivateNetworks: true,
+    checkTickMs: 60_000,
+    maxConcurrentChecks: 2,
+    requestTimeoutMs: 5000,
+    userAgent: 'NotifMe-Test/1.0',
+    browserWsEndpoint: null,
+    vapidPublicKey: null,
+    vapidPrivateKey: null,
+    vapidSubject: 'mailto:test@example.com',
+    cronSecret: null,
+  };
+
+  const db = new NotifMeDB(':memory:');
+  const notifier = new NotifierService(db, config);
+  const scheduler = new MonitorScheduler(db, notifier, config);
+  const app = createApp({ db, notifier, scheduler, config });
+
+  try {
+    const chRes = await app.request('/api/channels', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Hook', type: 'webhook', config: { url: webhookSite.url } }),
+    });
+    const { channel } = (await chRes.json()) as { channel: { id: string } };
+
+    const monRes = await app.request('/api/monitors', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'XS or S',
+        url: targetSite.url,
+        extractMode: 'regex',
+        selector: '"label":"XS","available":(true|false)',
+        conditionOp: 'equals',
+        conditionValue: 'true',
+        rulesLogic: 'OR',
+        extraRules: [
+          {
+            label: 'S',
+            extractMode: 'regex',
+            selector: '"label":"S","available":(true|false)',
+            transform: 'trim',
+            conditionOp: 'equals',
+            conditionValue: 'true',
+          },
+        ],
+        channelIds: [channel.id],
+      }),
+    });
+    const { monitor } = (await monRes.json()) as { monitor: { id: string } };
+
+    // Both false -> conditionMet false
+    const c1 = await scheduler.runMonitorCheck(monitor.id);
+    assert.equal(c1.conditionMet, false);
+    assert.equal(c1.extractedValue, 'Rule 1: false | S: false');
+
+    // Flip S to true, but webhook fails -> preserves lastConditionMet so next check retries
+    sAvailable = true;
+    const c2 = await scheduler.runMonitorCheck(monitor.id);
+    assert.equal(c2.conditionMet, true);
+    assert.equal(c2.notified, false);
+    assert.equal(c2.monitor.lastConditionMet, false);
+    assert.equal(webhookHits, 2); // 1 initial + 1 automatic retry
+
+    // Webhook recovers -> next check successfully notifies
+    webhookFail = false;
+    const c3 = await scheduler.runMonitorCheck(monitor.id);
+    assert.equal(c3.conditionMet, true);
+    assert.equal(c3.notified, true);
+    assert.equal(c3.monitor.lastConditionMet, true);
   } finally {
     db.close();
     targetSite.server.close();

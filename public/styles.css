@@ -184,6 +184,59 @@ code {
   letter-spacing: 0.05em;
 }
 
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+
+.toolbar-search {
+  flex: 1 1 220px;
+  max-width: 360px;
+}
+
+.toolbar-select {
+  width: 120px !important;
+}
+
+.inline-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.inline-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.extra-rules-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.extra-rule-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.extra-rule-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
 /* Cards */
 .cards-grid {
   display: grid;

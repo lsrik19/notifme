@@ -11,8 +11,10 @@ import type {
   FetchMode,
   Monitor,
   MonitorInput,
+  MonitorRule,
   NotificationLog,
   PushSubscriptionRecord,
+  RulesLogic,
   TriggerMode,
   ValueTransform,
 } from './types.js';
@@ -122,6 +124,24 @@ export class NotifMeDB {
         value TEXT NOT NULL
       );
     `);
+
+    this.ensureColumns('monitors', [
+      ['extra_rules_json', "TEXT NOT NULL DEFAULT '[]'"],
+      ['rules_logic', "TEXT NOT NULL DEFAULT 'AND'"],
+      ['notify_on_recovery', 'INTEGER NOT NULL DEFAULT 0'],
+      ['last_rule_values_json', "TEXT NOT NULL DEFAULT '[]'"],
+      ['consecutive_errors', 'INTEGER NOT NULL DEFAULT 0'],
+    ]);
+  }
+
+  private ensureColumns(table: string, columns: Array<[string, string]>): void {
+    const existingRows = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    const existing = new Set(existingRows.map((r) => r.name));
+    for (const [name, definition] of columns) {
+      if (!existing.has(name)) {
+        this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition};`);
+      }
+    }
   }
 
   close(): void {
@@ -158,14 +178,18 @@ export class NotifMeDB {
       conditionOp: (row.condition_op as ConditionOperator) || 'contains',
       conditionValue: String(row.condition_value ?? ''),
       caseSensitive: Boolean(row.case_sensitive),
+      extraRules: safeParseJson<MonitorRule[]>(row.extra_rules_json, []),
+      rulesLogic: row.rules_logic === 'OR' ? 'OR' : ('AND' as RulesLogic),
       triggerMode: (row.trigger_mode as TriggerMode) || 'on_transition',
       cooldownMinutes: Number(row.cooldown_minutes ?? 60),
       intervalSeconds: Number(row.interval_seconds ?? 300),
+      notifyOnRecovery: Boolean(row.notify_on_recovery),
       enabled: Boolean(row.enabled),
       channelIds: safeParseJson<string[]>(row.channel_ids_json, []),
       messageTemplate: row.message_template != null ? String(row.message_template) : null,
       lastValue: row.last_value != null ? String(row.last_value) : null,
       lastRawValue: row.last_raw_value != null ? String(row.last_raw_value) : null,
+      lastRuleValues: safeParseJson<Array<string | null>>(row.last_rule_values_json, []),
       lastConditionMet:
         row.last_condition_met === null || row.last_condition_met === undefined
           ? null
@@ -175,6 +199,7 @@ export class NotifMeDB {
       nextCheckAt: row.next_check_at != null ? String(row.next_check_at) : null,
       lastError: row.last_error != null ? String(row.last_error) : null,
       lastStatusCode: row.last_status_code != null ? Number(row.last_status_code) : null,
+      consecutiveErrors: Number(row.consecutive_errors ?? 0),
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
     };
@@ -216,9 +241,10 @@ export class NotifMeDB {
         `INSERT INTO monitors (
           id, name, url, method, headers_json, body, fetch_mode, extract_mode,
           selector, attr_name, regex_pattern, transform, condition_op, condition_value,
-          case_sensitive, trigger_mode, cooldown_minutes, interval_seconds, enabled,
-          channel_ids_json, message_template, next_check_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          case_sensitive, extra_rules_json, rules_logic, trigger_mode, cooldown_minutes,
+          interval_seconds, notify_on_recovery, enabled, channel_ids_json, message_template,
+          next_check_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -236,9 +262,12 @@ export class NotifMeDB {
         input.conditionOp ?? 'contains',
         input.conditionValue ?? '',
         input.caseSensitive ? 1 : 0,
+        JSON.stringify(input.extraRules ?? []),
+        input.rulesLogic ?? 'AND',
         input.triggerMode ?? 'on_transition',
         input.cooldownMinutes ?? 60,
         Math.max(10, input.intervalSeconds ?? 300),
+        input.notifyOnRecovery ? 1 : 0,
         enabled ? 1 : 0,
         JSON.stringify(input.channelIds ?? []),
         input.messageTemplate ?? null,
@@ -267,8 +296,9 @@ export class NotifMeDB {
           name = ?, url = ?, method = ?, headers_json = ?, body = ?,
           fetch_mode = ?, extract_mode = ?, selector = ?, attr_name = ?,
           regex_pattern = ?, transform = ?, condition_op = ?, condition_value = ?,
-          case_sensitive = ?, trigger_mode = ?, cooldown_minutes = ?,
-          interval_seconds = ?, enabled = ?, channel_ids_json = ?,
+          case_sensitive = ?, extra_rules_json = ?, rules_logic = ?,
+          trigger_mode = ?, cooldown_minutes = ?, interval_seconds = ?,
+          notify_on_recovery = ?, enabled = ?, channel_ids_json = ?,
           message_template = ?, next_check_at = ?, updated_at = ?
         WHERE id = ?`
       )
@@ -287,9 +317,12 @@ export class NotifMeDB {
         input.conditionOp ?? existing.conditionOp,
         input.conditionValue ?? existing.conditionValue,
         (input.caseSensitive ?? existing.caseSensitive) ? 1 : 0,
+        JSON.stringify(input.extraRules ?? existing.extraRules),
+        input.rulesLogic ?? existing.rulesLogic,
         input.triggerMode ?? existing.triggerMode,
         input.cooldownMinutes ?? existing.cooldownMinutes,
         intervalSeconds,
+        (input.notifyOnRecovery ?? existing.notifyOnRecovery) ? 1 : 0,
         enabled ? 1 : 0,
         JSON.stringify(input.channelIds ?? existing.channelIds),
         input.messageTemplate !== undefined ? input.messageTemplate : existing.messageTemplate,
@@ -306,12 +339,14 @@ export class NotifMeDB {
     state: {
       lastValue: string | null;
       lastRawValue: string | null;
+      lastRuleValues?: Array<string | null>;
       lastConditionMet: boolean | null;
       lastNotifiedAt: string | null;
       lastCheckedAt: string;
       nextCheckAt: string | null;
       lastError: string | null;
       lastStatusCode: number | null;
+      consecutiveErrors?: number;
     }
   ): void {
     this.db
@@ -319,24 +354,28 @@ export class NotifMeDB {
         `UPDATE monitors SET
           last_value = ?,
           last_raw_value = ?,
+          last_rule_values_json = ?,
           last_condition_met = ?,
           last_notified_at = ?,
           last_checked_at = ?,
           next_check_at = ?,
           last_error = ?,
           last_status_code = ?,
+          consecutive_errors = ?,
           updated_at = ?
         WHERE id = ?`
       )
       .run(
         state.lastValue,
         state.lastRawValue,
+        JSON.stringify(state.lastRuleValues ?? []),
         state.lastConditionMet === null ? null : state.lastConditionMet ? 1 : 0,
         state.lastNotifiedAt,
         state.lastCheckedAt,
         state.nextCheckAt,
         state.lastError,
         state.lastStatusCode,
+        state.consecutiveErrors ?? 0,
         state.lastCheckedAt,
         id
       );

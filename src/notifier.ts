@@ -66,37 +66,53 @@ export class NotifierService {
     monitor: Monitor,
     currentValue: string | null,
     conditionReason: string,
-    triggeredAt: string
+    triggeredAt: string,
+    isRecovery = false
   ): NotificationPayload {
     const conditionSummary = `${monitor.conditionOp}${monitor.conditionValue ? ` "${monitor.conditionValue}"` : ''}`;
-    const defaultMessage =
-      `Condition met on "${monitor.name}" (${conditionReason}).\n` +
-      `Current value: ${currentValue ?? '(empty)'}\n` +
-      `URL: ${monitor.url}`;
+    const defaultMessage = isRecovery
+      ? `Recovered on "${monitor.name}" (${conditionReason}).\nCurrent value: ${currentValue ?? '(empty)'}\nURL: ${monitor.url}`
+      : `Condition met on "${monitor.name}" (${conditionReason}).\nCurrent value: ${currentValue ?? '(empty)'}\nURL: ${monitor.url}`;
 
-    const message = monitor.messageTemplate?.trim()
-      ? renderTemplate(monitor.messageTemplate, {
-          name: monitor.name,
-          url: monitor.url,
-          value: currentValue ?? '',
-          previous: monitor.lastValue ?? '',
-          condition: conditionSummary,
-          reason: conditionReason,
-          time: triggeredAt,
-        })
-      : defaultMessage;
+    const message =
+      !isRecovery && monitor.messageTemplate?.trim()
+        ? renderTemplate(monitor.messageTemplate, {
+            name: monitor.name,
+            url: monitor.url,
+            value: currentValue ?? '',
+            previous: monitor.lastValue ?? '',
+            condition: conditionSummary,
+            reason: conditionReason,
+            time: triggeredAt,
+          })
+        : defaultMessage;
 
     return {
       monitorId: monitor.id,
       monitorName: monitor.name,
       url: monitor.url,
-      title: `NotifMe Alert: ${monitor.name}`,
+      title: isRecovery ? `NotifMe Recovered: ${monitor.name}` : `NotifMe Alert: ${monitor.name}`,
       message,
       extractedValue: currentValue,
       previousValue: monitor.lastValue,
       conditionSummary,
       triggeredAt,
     };
+  }
+
+  /** Sends a notification with one automatic retry after a brief backoff on transient errors. */
+  async sendToChannelWithRetry(
+    channel: Channel,
+    payload: NotificationPayload,
+    maxRetries = 1,
+    retryDelayMs = 1500
+  ): Promise<{ success: boolean; error: string | null }> {
+    let result = await this.sendToChannel(channel, payload);
+    for (let attempt = 0; attempt < maxRetries && !result.success; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+      result = await this.sendToChannel(channel, payload);
+    }
+    return result;
   }
 
   async sendToChannel(

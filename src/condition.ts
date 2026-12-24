@@ -161,64 +161,74 @@ export function evaluateCondition(params: {
   }
 }
 
-/** Determines whether an alert should fire given the monitor's trigger mode and cooldown. */
+/** Determines whether an alert should fire given the monitor's trigger mode, recovery flag, and cooldown. */
 export function shouldTriggerNotification(params: {
   monitor: Pick<
     Monitor,
-    'conditionOp' | 'triggerMode' | 'cooldownMinutes' | 'lastConditionMet' | 'lastNotifiedAt' | 'lastValue'
+    | 'conditionOp'
+    | 'triggerMode'
+    | 'cooldownMinutes'
+    | 'notifyOnRecovery'
+    | 'lastConditionMet'
+    | 'lastNotifiedAt'
+    | 'lastValue'
   >;
   conditionMet: boolean;
   currentValue: string | null;
   now?: Date;
-}): { notify: boolean; reason: string } {
+}): { notify: boolean; isRecovery: boolean; reason: string } {
   const { monitor, conditionMet, currentValue, now = new Date() } = params;
+
+  if (!conditionMet && monitor.notifyOnRecovery && monitor.lastConditionMet === true) {
+    return { notify: true, isRecovery: true, reason: 'Condition recovered (True -> False)' };
+  }
 
   if (monitor.conditionOp === 'changed') {
     if (!conditionMet) {
-      return { notify: false, reason: 'Value did not change' };
+      return { notify: false, isRecovery: false, reason: 'Value did not change' };
     }
     if (!cooldownElapsed(monitor.lastNotifiedAt, monitor.cooldownMinutes, now)) {
-      return { notify: false, reason: 'In cooldown window' };
+      return { notify: false, isRecovery: false, reason: 'In cooldown window' };
     }
-    return { notify: true, reason: 'Value changed' };
+    return { notify: true, isRecovery: false, reason: 'Value changed' };
   }
 
   const mode: TriggerMode = monitor.triggerMode;
 
   if (mode === 'on_change') {
     if (!conditionMet) {
-      return { notify: false, reason: 'Condition is false' };
+      return { notify: false, isRecovery: false, reason: 'Condition is false' };
     }
     if (monitor.lastValue !== null && monitor.lastValue === currentValue && monitor.lastConditionMet === true) {
-      return { notify: false, reason: 'Condition true and value unchanged' };
+      return { notify: false, isRecovery: false, reason: 'Condition true and value unchanged' };
     }
     if (!cooldownElapsed(monitor.lastNotifiedAt, monitor.cooldownMinutes, now)) {
-      return { notify: false, reason: 'In cooldown window' };
+      return { notify: false, isRecovery: false, reason: 'In cooldown window' };
     }
-    return { notify: true, reason: 'Condition true on changed value' };
+    return { notify: true, isRecovery: false, reason: 'Condition true on changed value' };
   }
 
   if (mode === 'always_cooldown') {
     if (!conditionMet) {
-      return { notify: false, reason: 'Condition is false' };
+      return { notify: false, isRecovery: false, reason: 'Condition is false' };
     }
     if (!cooldownElapsed(monitor.lastNotifiedAt, monitor.cooldownMinutes, now)) {
-      return { notify: false, reason: 'In cooldown window' };
+      return { notify: false, isRecovery: false, reason: 'In cooldown window' };
     }
-    return { notify: true, reason: 'Condition is true and cooldown elapsed' };
+    return { notify: true, isRecovery: false, reason: 'Condition is true and cooldown elapsed' };
   }
 
   // Default: 'on_transition' (false/null -> true)
   if (!conditionMet) {
-    return { notify: false, reason: 'Condition is false' };
+    return { notify: false, isRecovery: false, reason: 'Condition is false' };
   }
   if (monitor.lastConditionMet === true) {
-    return { notify: false, reason: 'Already notified while condition remained true' };
+    return { notify: false, isRecovery: false, reason: 'Already notified while condition remained true' };
   }
   if (!cooldownElapsed(monitor.lastNotifiedAt, monitor.cooldownMinutes, now)) {
-    return { notify: false, reason: 'In cooldown window' };
+    return { notify: false, isRecovery: false, reason: 'In cooldown window' };
   }
-  return { notify: true, reason: 'Condition transitioned to true' };
+  return { notify: true, isRecovery: false, reason: 'Condition transitioned to true' };
 }
 
 function cooldownElapsed(lastNotifiedAt: string | null, cooldownMinutes: number, now: Date): boolean {

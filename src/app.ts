@@ -15,6 +15,45 @@ import type { ChannelType } from './types.js';
 
 const AUTH_COOKIE = 'notifme_session';
 
+const extractModeEnum = z.enum([
+  'css_text',
+  'css_html',
+  'css_attr',
+  'css_count',
+  'json_path',
+  'regex',
+  'full_text',
+]);
+
+const transformEnum = z.enum(['none', 'trim', 'lowercase', 'number']);
+
+const conditionOpEnum = z.enum([
+  'equals',
+  'not_equals',
+  'contains',
+  'not_contains',
+  'regex',
+  'gt',
+  'gte',
+  'lt',
+  'lte',
+  'exists',
+  'not_exists',
+  'changed',
+]);
+
+const monitorRuleSchema = z.object({
+  label: z.string().trim().max(60).optional(),
+  extractMode: extractModeEnum.default('css_text'),
+  selector: z.string().default(''),
+  attrName: z.string().nullable().optional().default(null),
+  regexPattern: z.string().nullable().optional().default(null),
+  transform: transformEnum.default('trim'),
+  conditionOp: conditionOpEnum.default('contains'),
+  conditionValue: z.string().default(''),
+  caseSensitive: z.boolean().optional().default(false),
+});
+
 const monitorSchema = z.object({
   name: z.string().trim().min(1).max(160),
   url: z.string().trim().url(),
@@ -22,39 +61,23 @@ const monitorSchema = z.object({
   headers: z.record(z.string()).optional().default({}),
   body: z.string().nullable().optional().default(null),
   fetchMode: z.enum(['http', 'browser']).optional().default('http'),
-  extractMode: z
-    .enum(['css_text', 'css_html', 'css_attr', 'css_count', 'json_path', 'regex', 'full_text'])
-    .optional()
-    .default('css_text'),
+  extractMode: extractModeEnum.optional().default('css_text'),
   selector: z.string().optional().default(''),
   attrName: z.string().nullable().optional().default(null),
   regexPattern: z.string().nullable().optional().default(null),
-  transform: z.enum(['none', 'trim', 'lowercase', 'number']).optional().default('trim'),
-  conditionOp: z
-    .enum([
-      'equals',
-      'not_equals',
-      'contains',
-      'not_contains',
-      'regex',
-      'gt',
-      'gte',
-      'lt',
-      'lte',
-      'exists',
-      'not_exists',
-      'changed',
-    ])
-    .optional()
-    .default('contains'),
+  transform: transformEnum.optional().default('trim'),
+  conditionOp: conditionOpEnum.optional().default('contains'),
   conditionValue: z.string().optional().default(''),
   caseSensitive: z.boolean().optional().default(false),
+  extraRules: z.array(monitorRuleSchema).max(20).optional().default([]),
+  rulesLogic: z.enum(['AND', 'OR']).optional().default('AND'),
   triggerMode: z
     .enum(['on_transition', 'always_cooldown', 'on_change'])
     .optional()
     .default('on_transition'),
   cooldownMinutes: z.number().int().min(0).max(10080).optional().default(60),
   intervalSeconds: z.number().int().min(10).max(86400).optional().default(300),
+  notifyOnRecovery: z.boolean().optional().default(false),
   enabled: z.boolean().optional().default(true),
   channelIds: z.array(z.string()).optional().default([]),
   messageTemplate: z.string().nullable().optional().default(null),
@@ -73,32 +96,16 @@ const inspectSchema = z.object({
   headers: z.record(z.string()).optional().default({}),
   body: z.string().nullable().optional().default(null),
   fetchMode: z.enum(['http', 'browser']).optional().default('http'),
-  extractMode: z
-    .enum(['css_text', 'css_html', 'css_attr', 'css_count', 'json_path', 'regex', 'full_text'])
-    .optional()
-    .default('css_text'),
+  extractMode: extractModeEnum.optional().default('css_text'),
   selector: z.string().optional().default(''),
   attrName: z.string().nullable().optional().default(null),
   regexPattern: z.string().nullable().optional().default(null),
-  transform: z.enum(['none', 'trim', 'lowercase', 'number']).optional().default('trim'),
-  conditionOp: z
-    .enum([
-      'equals',
-      'not_equals',
-      'contains',
-      'not_contains',
-      'regex',
-      'gt',
-      'gte',
-      'lt',
-      'lte',
-      'exists',
-      'not_exists',
-      'changed',
-    ])
-    .optional(),
+  transform: transformEnum.optional().default('trim'),
+  conditionOp: conditionOpEnum.optional(),
   conditionValue: z.string().optional().default(''),
   caseSensitive: z.boolean().optional().default(false),
+  extraRules: z.array(monitorRuleSchema).max(20).optional().default([]),
+  rulesLogic: z.enum(['AND', 'OR']).optional().default('AND'),
   includePreview: z.boolean().optional().default(false),
 });
 
@@ -274,6 +281,103 @@ export function createApp(deps: AppDependencies): Hono {
     const monitor = db.getMonitor(id);
     if (!monitor) return c.json({ error: 'Monitor not found' }, 404);
     return c.json({ logs: db.listCheckLogs(id, 50) });
+  });
+
+  app.post('/api/monitors/:id/clone', (c) => {
+    const id = c.req.param('id');
+    const existing = db.getMonitor(id);
+    if (!existing) return c.json({ error: 'Monitor not found' }, 404);
+    const cloned = db.createMonitor({
+      name: `${existing.name} (Copy)`,
+      url: existing.url,
+      method: existing.method,
+      headers: existing.headers,
+      body: existing.body,
+      fetchMode: existing.fetchMode,
+      extractMode: existing.extractMode,
+      selector: existing.selector,
+      attrName: existing.attrName,
+      regexPattern: existing.regexPattern,
+      transform: existing.transform,
+      conditionOp: existing.conditionOp,
+      conditionValue: existing.conditionValue,
+      caseSensitive: existing.caseSensitive,
+      extraRules: existing.extraRules,
+      rulesLogic: existing.rulesLogic,
+      triggerMode: existing.triggerMode,
+      cooldownMinutes: existing.cooldownMinutes,
+      intervalSeconds: existing.intervalSeconds,
+      notifyOnRecovery: existing.notifyOnRecovery,
+      enabled: false,
+      channelIds: existing.channelIds,
+      messageTemplate: existing.messageTemplate,
+    });
+    eventBus.publish('monitor_changed', { action: 'created', monitorId: cloned.id });
+    return c.json({ monitor: cloned }, 201);
+  });
+
+  app.post('/api/monitors/check-all', async (c) => {
+    const enabled = db.listMonitors().filter((m) => m.enabled);
+    const results = await Promise.allSettled(
+      enabled.map((m) => scheduler.runMonitorCheck(m.id))
+    );
+    const checked = results.filter((r) => r.status === 'fulfilled').length;
+    return c.json({ ok: true, checked, total: enabled.length });
+  });
+
+  // Export & Import configuration (channels + monitors)
+  app.get('/api/export', (c) => {
+    return c.json({
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      channels: db.listChannels(),
+      monitors: db.listMonitors(),
+    });
+  });
+
+  app.post('/api/import', async (c) => {
+    const raw = await c.req.json().catch(() => null);
+    if (!raw || typeof raw !== 'object') {
+      return c.json({ error: 'Invalid JSON backup payload' }, 400);
+    }
+
+    const rawChannels = Array.isArray(raw.channels) ? raw.channels : [];
+    const rawMonitors = Array.isArray(raw.monitors) ? raw.monitors : [];
+    const channelIdMap = new Map<string, string>();
+    let importedChannels = 0;
+    let importedMonitors = 0;
+
+    for (const ch of rawChannels) {
+      const parsed = channelSchema.safeParse(ch);
+      if (!parsed.success) continue;
+      const created = db.createChannel({
+        name: parsed.data.name,
+        type: parsed.data.type as ChannelType,
+        config: parsed.data.config,
+        enabled: parsed.data.enabled,
+      });
+      if (typeof ch.id === 'string') {
+        channelIdMap.set(ch.id, created.id);
+      }
+      importedChannels++;
+    }
+
+    for (const mon of rawMonitors) {
+      const parsed = monitorSchema.safeParse(mon);
+      if (!parsed.success) continue;
+      const mappedChannels = parsed.data.channelIds
+        .map((oldId) => channelIdMap.get(oldId) ?? (db.getChannel(oldId) ? oldId : null))
+        .filter((v): v is string => Boolean(v));
+      db.createMonitor({
+        ...parsed.data,
+        channelIds: mappedChannels,
+      });
+      importedMonitors++;
+    }
+
+    eventBus.publish('monitor_changed', { action: 'imported' });
+    eventBus.publish('channel_changed', { action: 'imported' });
+    return c.json({ ok: true, importedChannels, importedMonitors });
   });
 
   // Channels CRUD + Test

@@ -1,10 +1,10 @@
-import { evaluateCondition, shouldTriggerNotification } from './condition.js';
+import { shouldTriggerNotification } from './condition.js';
 import type { AppConfig } from './config.js';
 import type { NotifMeDB } from './db.js';
 import { eventBus } from './events.js';
-import { extractValue, fetchPage } from './inspector.js';
+import { evaluateMonitorRules, fetchPage, type FetchedPage } from './inspector.js';
 import type { NotifierService } from './notifier.js';
-import type { Monitor } from './types.js';
+import type { Monitor, MonitorRule } from './types.js';
 
 export interface RunCheckResult {
   monitor: Monitor;
@@ -33,7 +33,6 @@ export class MonitorScheduler {
     this.timer = setInterval(() => {
       void this.tick();
     }, this.config.checkTickMs);
-    // Run an initial tick shortly after boot
     setTimeout(() => {
       void this.tick();
     }, 1500);
@@ -57,15 +56,21 @@ export class MonitorScheduler {
 
       if (due.length === 0) return 0;
 
+      // Share identical page fetches within the same tick to reduce duplicate traffic
+      const fetchCache = new Map<string, Promise<FetchedPage>>();
       const batch = due.slice(0, this.config.maxConcurrentChecks);
-      await Promise.allSettled(batch.map((m) => this.runMonitorCheck(m.id)));
+      await Promise.allSettled(batch.map((m) => this.runMonitorCheck(m.id, false, fetchCache)));
       return batch.length;
     } finally {
       this.ticking = false;
     }
   }
 
-  async runMonitorCheck(monitorId: string, forceTest = false): Promise<RunCheckResult> {
+  async runMonitorCheck(
+    monitorId: string,
+    forceTest = false,
+    fetchCache?: Map<string, Promise<FetchedPage>>
+  ): Promise<RunCheckResult> {
     const monitor = this.db.getMonitor(monitorId);
     if (!monitor) {
       throw new Error('Monitor not found');
@@ -84,102 +89,120 @@ export class MonitorScheduler {
       : null;
 
     try {
-      const fetched = await fetchPage(
-        monitor.url,
-        {
-          method: monitor.method,
-          headers: monitor.headers,
-          body: monitor.body,
-          fetchMode: monitor.fetchMode,
-        },
-        this.config
-      );
+      const fetched = await this.fetchWithOptionalCache(monitor, fetchCache);
 
-      const extracted = extractValue(fetched.body, fetched.contentType, {
+      const primaryRule: MonitorRule = {
+        label: monitor.extraRules.length > 0 ? 'Rule 1' : undefined,
         extractMode: monitor.extractMode,
         selector: monitor.selector,
         attrName: monitor.attrName,
         regexPattern: monitor.regexPattern,
         transform: monitor.transform,
-      });
-
-      const evalResult = evaluateCondition({
-        operator: monitor.conditionOp,
-        expected: monitor.conditionValue,
-        actual: extracted.value,
-        exists: extracted.exists,
-        previousValue: monitor.lastValue,
+        conditionOp: monitor.conditionOp,
+        conditionValue: monitor.conditionValue,
         caseSensitive: monitor.caseSensitive,
+      };
+      const allRules = [primaryRule, ...monitor.extraRules];
+
+      const previousRuleValues =
+        monitor.lastRuleValues.length > 0
+          ? monitor.lastRuleValues
+          : monitor.lastValue !== null
+            ? [monitor.lastValue]
+            : [];
+
+      const evaluated = evaluateMonitorRules({
+        body: fetched.body,
+        contentType: fetched.contentType,
+        rules: allRules,
+        rulesLogic: monitor.rulesLogic,
+        previousRuleValues,
       });
 
       const triggerDecision = forceTest
-        ? { notify: evalResult.met, reason: 'Manual check' }
+        ? { notify: evaluated.conditionMet, isRecovery: false, reason: 'Manual check' }
         : shouldTriggerNotification({
             monitor,
-            conditionMet: evalResult.met,
-            currentValue: extracted.value,
+            conditionMet: evaluated.conditionMet,
+            currentValue: evaluated.extractedValue,
             now: checkedAt,
           });
 
       let notified = false;
       let lastNotifiedAt = monitor.lastNotifiedAt;
+      let allEnabledDeliveriesFailed = false;
 
       if (triggerDecision.notify && monitor.channelIds.length > 0) {
-        const payload = this.notifier.buildPayload(
-          monitor,
-          extracted.value,
-          evalResult.reason,
-          checkedAtIso
-        );
+        const enabledChannels = monitor.channelIds
+          .map((id) => this.db.getChannel(id))
+          .filter((ch): ch is NonNullable<typeof ch> => Boolean(ch && ch.enabled));
 
-        for (const channelId of monitor.channelIds) {
-          const channel = this.db.getChannel(channelId);
-          if (!channel || !channel.enabled) continue;
+        if (enabledChannels.length > 0) {
+          const payload = this.notifier.buildPayload(
+            monitor,
+            evaluated.extractedValue,
+            evaluated.conditionReason,
+            checkedAtIso,
+            triggerDecision.isRecovery
+          );
 
-          const sendResult = await this.notifier.sendToChannel(channel, payload);
-          this.db.addNotificationLog({
-            monitorId: monitor.id,
-            monitorName: monitor.name,
-            channelId: channel.id,
-            channelName: channel.name,
-            channelType: channel.type,
-            title: payload.title,
-            message: payload.message,
-            extractedValue: extracted.value,
-            success: sendResult.success,
-            error: sendResult.error,
-            sentAt: checkedAtIso,
-          });
+          for (const channel of enabledChannels) {
+            const sendResult = await this.notifier.sendToChannelWithRetry(channel, payload, 1, 1500);
+            this.db.addNotificationLog({
+              monitorId: monitor.id,
+              monitorName: monitor.name,
+              channelId: channel.id,
+              channelName: channel.name,
+              channelType: channel.type,
+              title: payload.title,
+              message: payload.message,
+              extractedValue: evaluated.extractedValue,
+              success: sendResult.success,
+              error: sendResult.error,
+              sentAt: checkedAtIso,
+            });
 
-          if (sendResult.success) {
-            notified = true;
-            lastNotifiedAt = checkedAtIso;
+            if (sendResult.success) {
+              notified = true;
+              lastNotifiedAt = checkedAtIso;
+            }
+
+            eventBus.publish('notification_sent', {
+              monitorId: monitor.id,
+              monitorName: monitor.name,
+              channelName: channel.name,
+              channelType: channel.type,
+              success: sendResult.success,
+              error: sendResult.error,
+              title: payload.title,
+              extractedValue: evaluated.extractedValue,
+            });
           }
 
-          eventBus.publish('notification_sent', {
-            monitorId: monitor.id,
-            monitorName: monitor.name,
-            channelName: channel.name,
-            channelType: channel.type,
-            success: sendResult.success,
-            error: sendResult.error,
-            title: payload.title,
-            extractedValue: extracted.value,
-          });
+          if (!notified) {
+            allEnabledDeliveriesFailed = true;
+          }
         }
       }
 
       const durationMs = Date.now() - start;
 
+      // If all targeted notifications failed, keep previous condition state so on_transition retries next tick
+      const persistedConditionMet = allEnabledDeliveriesFailed
+        ? monitor.lastConditionMet
+        : evaluated.conditionMet;
+
       this.db.updateMonitorRuntimeState(monitor.id, {
-        lastValue: extracted.value,
-        lastRawValue: extracted.rawValue,
-        lastConditionMet: evalResult.met,
+        lastValue: evaluated.extractedValue,
+        lastRawValue: evaluated.rawValue,
+        lastRuleValues: evaluated.ruleValues,
+        lastConditionMet: persistedConditionMet,
         lastNotifiedAt,
         lastCheckedAt: checkedAtIso,
         nextCheckAt,
-        lastError: null,
+        lastError: allEnabledDeliveriesFailed ? 'Notification delivery failed; will retry' : null,
         lastStatusCode: fetched.statusCode,
+        consecutiveErrors: 0,
       });
 
       this.db.addCheckLog({
@@ -187,26 +210,26 @@ export class MonitorScheduler {
         checkedAt: checkedAtIso,
         durationMs,
         statusCode: fetched.statusCode,
-        extractedValue: extracted.value,
-        conditionMet: evalResult.met,
+        extractedValue: evaluated.extractedValue,
+        conditionMet: evaluated.conditionMet,
         notified,
-        error: null,
+        error: allEnabledDeliveriesFailed ? 'Notification delivery failed' : null,
       });
 
       const updated = this.db.getMonitor(monitor.id)!;
       eventBus.publish('monitor_checked', {
         monitorId: monitor.id,
-        conditionMet: evalResult.met,
-        extractedValue: extracted.value,
+        conditionMet: evaluated.conditionMet,
+        extractedValue: evaluated.extractedValue,
         notified,
         statusCode: fetched.statusCode,
       });
 
       return {
         monitor: updated,
-        conditionMet: evalResult.met,
-        conditionReason: evalResult.reason,
-        extractedValue: extracted.value,
+        conditionMet: evaluated.conditionMet,
+        conditionReason: evaluated.conditionReason,
+        extractedValue: evaluated.extractedValue,
         notified,
         error: null,
         durationMs,
@@ -218,12 +241,14 @@ export class MonitorScheduler {
       this.db.updateMonitorRuntimeState(monitor.id, {
         lastValue: monitor.lastValue,
         lastRawValue: monitor.lastRawValue,
+        lastRuleValues: monitor.lastRuleValues,
         lastConditionMet: monitor.lastConditionMet,
         lastNotifiedAt: monitor.lastNotifiedAt,
         lastCheckedAt: checkedAtIso,
         nextCheckAt,
         lastError: errorMsg,
         lastStatusCode: null,
+        consecutiveErrors: (monitor.consecutiveErrors ?? 0) + 1,
       });
 
       this.db.addCheckLog({
@@ -256,5 +281,34 @@ export class MonitorScheduler {
     } finally {
       this.inFlight.delete(monitorId);
     }
+  }
+
+  private async fetchWithOptionalCache(
+    monitor: Monitor,
+    fetchCache?: Map<string, Promise<FetchedPage>>
+  ): Promise<FetchedPage> {
+    const doFetch = () =>
+      fetchPage(
+        monitor.url,
+        {
+          method: monitor.method,
+          headers: monitor.headers,
+          body: monitor.body,
+          fetchMode: monitor.fetchMode,
+        },
+        this.config
+      );
+
+    if (!fetchCache) {
+      return doFetch();
+    }
+
+    const cacheKey = `${monitor.fetchMode}:${monitor.method}:${monitor.url}:${JSON.stringify(monitor.headers)}:${monitor.body ?? ''}`;
+    let pending = fetchCache.get(cacheKey);
+    if (!pending) {
+      pending = doFetch();
+      fetchCache.set(cacheKey, pending);
+    }
+    return pending;
   }
 }

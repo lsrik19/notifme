@@ -3,7 +3,16 @@ import type * as CheerioNS from 'cheerio';
 import type { AppConfig } from './config.js';
 import { applyTransform, evaluateCondition } from './condition.js';
 import { validateOutboundUrl } from './security.js';
-import type { ConditionOperator, ExtractMode, FetchMode, InspectResult, ValueTransform } from './types.js';
+import type {
+  ConditionOperator,
+  ExtractMode,
+  FetchMode,
+  InspectResult,
+  MonitorRule,
+  RuleInspectBreakdown,
+  RulesLogic,
+  ValueTransform,
+} from './types.js';
 
 const require = createRequire(import.meta.url);
 let cachedCheerio: typeof CheerioNS | null = null;
@@ -537,6 +546,122 @@ function escapeHtmlAttr(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+export interface EvaluatedRulesResult {
+  extractedValue: string | null;
+  rawValue: string | null;
+  exists: boolean;
+  matchCount: number;
+  conditionMet: boolean;
+  conditionReason: string;
+  ruleValues: Array<string | null>;
+  ruleResults: RuleInspectBreakdown[];
+}
+
+/**
+ * Evaluates a monitor's primary rule and any extra rules against a single fetched response,
+ * combining results using AND or OR logic.
+ */
+export function evaluateMonitorRules(params: {
+  body: string;
+  contentType: string;
+  rules: MonitorRule[];
+  rulesLogic: RulesLogic;
+  previousRuleValues?: Array<string | null>;
+}): EvaluatedRulesResult {
+  const { body, contentType, rules, rulesLogic, previousRuleValues = [] } = params;
+
+  const results: Array<{
+    label: string;
+    value: string | null;
+    rawValue: string | null;
+    exists: boolean;
+    matchCount: number;
+    met: boolean;
+    reason: string;
+  }> = rules.map((rule, idx) => {
+    const label = rule.label?.trim() || `Rule ${idx + 1}`;
+    const extracted = extractValue(body, contentType, {
+      extractMode: rule.extractMode,
+      selector: rule.selector,
+      attrName: rule.attrName,
+      regexPattern: rule.regexPattern,
+      transform: rule.transform,
+    });
+    const evalResult = evaluateCondition({
+      operator: rule.conditionOp,
+      expected: rule.conditionValue,
+      actual: extracted.value,
+      exists: extracted.exists,
+      previousValue: previousRuleValues[idx] ?? null,
+      caseSensitive: Boolean(rule.caseSensitive),
+    });
+    return {
+      label,
+      value: extracted.value,
+      rawValue: extracted.rawValue,
+      exists: extracted.exists,
+      matchCount: extracted.matchCount,
+      met: evalResult.met,
+      reason: evalResult.reason,
+    };
+  });
+
+  if (results.length === 1) {
+    const only = results[0];
+    return {
+      extractedValue: only.value,
+      rawValue: only.rawValue,
+      exists: only.exists,
+      matchCount: only.matchCount,
+      conditionMet: only.met,
+      conditionReason: only.reason,
+      ruleValues: [only.value],
+      ruleResults: [
+        {
+          label: only.label,
+          extractedValue: only.value,
+          exists: only.exists,
+          conditionMet: only.met,
+          conditionReason: only.reason,
+        },
+      ],
+    };
+  }
+
+  const matchedCount = results.filter((r) => r.met).length;
+  const conditionMet =
+    rulesLogic === 'OR' ? matchedCount > 0 : matchedCount === results.length;
+
+  const summaryValue = results
+    .map((r) => `${r.label}: ${r.value ?? '(empty)'}`)
+    .join(' | ');
+  const matchingSummary = results
+    .filter((r) => r.met)
+    .map((r) => `${r.label} (${r.reason})`)
+    .join('; ');
+
+  const conditionReason = conditionMet
+    ? `${rulesLogic} matched ${matchedCount}/${results.length}${matchingSummary ? `: ${matchingSummary}` : ''}`
+    : `${rulesLogic} matched ${matchedCount}/${results.length}`;
+
+  return {
+    extractedValue: summaryValue,
+    rawValue: summaryValue,
+    exists: results.some((r) => r.exists),
+    matchCount: results.reduce((acc, r) => acc + r.matchCount, 0),
+    conditionMet,
+    conditionReason,
+    ruleValues: results.map((r) => r.value),
+    ruleResults: results.map((r) => ({
+      label: r.label,
+      extractedValue: r.value,
+      exists: r.exists,
+      conditionMet: r.met,
+      conditionReason: r.reason,
+    })),
+  };
+}
+
 export async function inspectUrl(
   params: {
     url: string;
@@ -552,6 +677,8 @@ export async function inspectUrl(
     conditionOp?: ConditionOperator;
     conditionValue?: string;
     caseSensitive?: boolean;
+    extraRules?: MonitorRule[];
+    rulesLogic?: RulesLogic;
     includePreview?: boolean;
   },
   config: AppConfig
@@ -567,30 +694,25 @@ export async function inspectUrl(
     config
   );
 
-  const extractMode = params.extractMode ?? 'css_text';
-  const transform = params.transform ?? 'trim';
-  const extracted = extractValue(fetched.body, fetched.contentType, {
-    extractMode,
+  const primaryRule: MonitorRule = {
+    label: params.extraRules && params.extraRules.length > 0 ? 'Rule 1' : undefined,
+    extractMode: params.extractMode ?? 'css_text',
     selector: params.selector ?? '',
     attrName: params.attrName,
     regexPattern: params.regexPattern,
-    transform,
-  });
+    transform: params.transform ?? 'trim',
+    conditionOp: params.conditionOp ?? 'contains',
+    conditionValue: params.conditionValue ?? '',
+    caseSensitive: params.caseSensitive ?? false,
+  };
 
-  let conditionMet: boolean | undefined;
-  let conditionReason: string | undefined;
-  if (params.conditionOp) {
-    const evalResult = evaluateCondition({
-      operator: params.conditionOp,
-      expected: params.conditionValue ?? '',
-      actual: extracted.value,
-      exists: extracted.exists,
-      previousValue: null,
-      caseSensitive: params.caseSensitive ?? false,
-    });
-    conditionMet = evalResult.met;
-    conditionReason = evalResult.reason;
-  }
+  const allRules = [primaryRule, ...(params.extraRules ?? [])];
+  const evaluated = evaluateMonitorRules({
+    body: fetched.body,
+    contentType: fetched.contentType,
+    rules: allRules,
+    rulesLogic: params.rulesLogic ?? 'AND',
+  });
 
   const isHtml = fetched.contentType.includes('html') || fetched.body.trimStart().startsWith('<');
   const previewHtml =
@@ -602,12 +724,13 @@ export async function inspectUrl(
     statusCode: fetched.statusCode,
     contentType: fetched.contentType,
     durationMs: fetched.durationMs,
-    extractedValue: extracted.value,
-    rawValue: extracted.rawValue,
-    exists: extracted.exists,
-    matchCount: extracted.matchCount,
-    conditionMet,
-    conditionReason,
+    extractedValue: evaluated.extractedValue,
+    rawValue: evaluated.rawValue,
+    exists: evaluated.exists,
+    matchCount: evaluated.matchCount,
+    conditionMet: params.conditionOp || allRules.length > 1 ? evaluated.conditionMet : undefined,
+    conditionReason: params.conditionOp || allRules.length > 1 ? evaluated.conditionReason : undefined,
+    ruleResults: allRules.length > 1 ? evaluated.ruleResults : undefined,
     previewHtml,
     rawPreview: params.includePreview && !isHtml ? fetched.body.slice(0, 12000) : undefined,
   };

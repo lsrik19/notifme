@@ -93,7 +93,7 @@ test('evaluateCondition supports string, numeric, regex, exists, and changed', (
   );
 });
 
-test('shouldTriggerNotification respects on_transition and cooldown', () => {
+test('shouldTriggerNotification respects on_transition, recovery, and cooldown', () => {
   const now = new Date('2026-12-24T12:00:00Z');
   // Transition from null -> true triggers
   assert.equal(
@@ -102,6 +102,7 @@ test('shouldTriggerNotification respects on_transition and cooldown', () => {
         conditionOp: 'contains',
         triggerMode: 'on_transition',
         cooldownMinutes: 60,
+        notifyOnRecovery: false,
         lastConditionMet: null,
         lastNotifiedAt: null,
         lastValue: null,
@@ -120,6 +121,7 @@ test('shouldTriggerNotification respects on_transition and cooldown', () => {
         conditionOp: 'contains',
         triggerMode: 'on_transition',
         cooldownMinutes: 60,
+        notifyOnRecovery: false,
         lastConditionMet: true,
         lastNotifiedAt: '2026-12-24T10:00:00Z',
         lastValue: 'In Stock',
@@ -131,6 +133,24 @@ test('shouldTriggerNotification respects on_transition and cooldown', () => {
     false
   );
 
+  // Recovery notification fires when true -> false and notifyOnRecovery is enabled
+  const recovery = shouldTriggerNotification({
+    monitor: {
+      conditionOp: 'contains',
+      triggerMode: 'on_transition',
+      cooldownMinutes: 60,
+      notifyOnRecovery: true,
+      lastConditionMet: true,
+      lastNotifiedAt: '2026-12-24T11:55:00Z',
+      lastValue: 'In Stock',
+    },
+    conditionMet: false,
+    currentValue: 'Out of Stock',
+    now,
+  });
+  assert.equal(recovery.notify, true);
+  assert.equal(recovery.isRecovery, true);
+
   // always_cooldown triggers again after cooldown
   assert.equal(
     shouldTriggerNotification({
@@ -138,6 +158,7 @@ test('shouldTriggerNotification respects on_transition and cooldown', () => {
         conditionOp: 'contains',
         triggerMode: 'always_cooldown',
         cooldownMinutes: 30,
+        notifyOnRecovery: false,
         lastConditionMet: true,
         lastNotifiedAt: '2026-12-24T11:00:00Z',
         lastValue: 'In Stock',

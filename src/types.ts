@@ -27,6 +27,20 @@ export type ConditionOperator =
 
 export type TriggerMode = 'on_transition' | 'always_cooldown' | 'on_change';
 
+export type RulesLogic = 'AND' | 'OR';
+
+export interface MonitorRule {
+  label?: string;
+  extractMode: ExtractMode;
+  selector: string;
+  attrName?: string | null;
+  regexPattern?: string | null;
+  transform: ValueTransform;
+  conditionOp: ConditionOperator;
+  conditionValue: string;
+  caseSensitive?: boolean;
+}
+
 export type ChannelType =
   | 'ntfy'
   | 'discord'
@@ -52,20 +66,25 @@ export interface Monitor {
   conditionOp: ConditionOperator;
   conditionValue: string;
   caseSensitive: boolean;
+  extraRules: MonitorRule[];
+  rulesLogic: RulesLogic;
   triggerMode: TriggerMode;
   cooldownMinutes: number;
   intervalSeconds: number;
+  notifyOnRecovery: boolean;
   enabled: boolean;
   channelIds: string[];
   messageTemplate: string | null;
   lastValue: string | null;
   lastRawValue: string | null;
+  lastRuleValues: Array<string | null>;
   lastConditionMet: boolean | null;
   lastNotifiedAt: string | null;
   lastCheckedAt: string | null;
   nextCheckAt: string | null;
   lastError: string | null;
   lastStatusCode: number | null;
+  consecutiveErrors: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -85,9 +104,12 @@ export interface MonitorInput {
   conditionOp?: ConditionOperator;
   conditionValue?: string;
   caseSensitive?: boolean;
+  extraRules?: MonitorRule[];
+  rulesLogic?: RulesLogic;
   triggerMode?: TriggerMode;
   cooldownMinutes?: number;
   intervalSeconds?: number;
+  notifyOnRecovery?: boolean;
   enabled?: boolean;
   channelIds?: string[];
   messageTemplate?: string | null;
@@ -141,6 +163,14 @@ export interface PushSubscriptionRecord {
   createdAt: string;
 }
 
+export interface RuleInspectBreakdown {
+  label: string;
+  extractedValue: string | null;
+  exists: boolean;
+  conditionMet?: boolean;
+  conditionReason?: string;
+}
+
 export interface InspectResult {
   url: string;
   finalUrl: string;
@@ -153,6 +183,7 @@ export interface InspectResult {
   matchCount: number;
   conditionMet?: boolean;
   conditionReason?: string;
+  ruleResults?: RuleInspectBreakdown[];
   previewHtml?: string;
   rawPreview?: string;
 }

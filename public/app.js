@@ -6,6 +6,9 @@
     authRequired: false,
     authenticated: true,
     eventSource: null,
+    filterQuery: '',
+    filterStatus: 'all',
+    extraRulesDraft: [],
   };
 
   const $ = (id) => document.getElementById(id);
@@ -70,23 +73,45 @@
     $('stat-notifs').textContent = String(state.notifications.length);
   }
 
+  function getMonitorStatus(m) {
+    if (!m.enabled) return 'paused';
+    if (m.lastError) return 'error';
+    if (m.lastConditionMet === true) return 'true';
+    if (m.lastConditionMet === false) return 'false';
+    return 'pending';
+  }
+
   function renderMonitors() {
     const list = $('monitors-list');
     const empty = $('monitors-empty');
-    if (state.monitors.length === 0) {
+    const q = state.filterQuery.trim().toLowerCase();
+    const filtered = state.monitors.filter((m) => {
+      if (state.filterStatus !== 'all' && getMonitorStatus(m) !== state.filterStatus) {
+        return false;
+      }
+      if (q && !m.name.toLowerCase().includes(q) && !m.url.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+
+    if (filtered.length === 0) {
       list.innerHTML = '';
+      empty.querySelector('p').textContent =
+        state.monitors.length === 0 ? 'No monitors.' : 'No matching monitors.';
       empty.classList.remove('hidden');
       return;
     }
     empty.classList.add('hidden');
 
-    list.innerHTML = state.monitors
+    list.innerHTML = filtered
       .map((m) => {
         let statusBadge = '<span class="badge badge-muted">PENDING</span>';
         if (!m.enabled) {
           statusBadge = '<span class="badge badge-muted">PAUSED</span>';
         } else if (m.lastError) {
-          statusBadge = '<span class="badge badge-error">ERR</span>';
+          const errCount = m.consecutiveErrors > 1 ? ` x${m.consecutiveErrors}` : '';
+          statusBadge = `<span class="badge badge-error">ERR${errCount}</span>`;
         } else if (m.lastConditionMet === true) {
           statusBadge = '<span class="badge badge-solid">TRUE</span>';
         } else if (m.lastConditionMet === false) {
@@ -97,6 +122,12 @@
           .map((id) => state.channels.find((c) => c.id === id)?.name)
           .filter(Boolean)
           .join(', ');
+
+        const extraCount = (m.extraRules || []).length;
+        const ruleText =
+          extraCount > 0
+            ? `<code>${escapeHtml(m.conditionOp)}</code> ${escapeHtml(m.conditionValue)} (+${extraCount} ${escapeHtml(m.rulesLogic || 'AND')})`
+            : `<code>${escapeHtml(m.conditionOp)}</code> ${escapeHtml(m.conditionValue)}`;
 
         return `
           <article class="card">
@@ -114,7 +145,7 @@
               </div>
               <div class="meta-row">
                 <span class="meta-label">Rule</span>
-                <span class="meta-val"><code>${escapeHtml(m.conditionOp)}</code> ${escapeHtml(m.conditionValue)}</span>
+                <span class="meta-val">${ruleText}</span>
               </div>
               <div class="meta-row">
                 <span class="meta-label">Value</span>
@@ -122,7 +153,9 @@
               </div>
               <div class="meta-row">
                 <span class="meta-label">Checked</span>
-                <span class="meta-val">${escapeHtml(fmtTime(m.lastCheckedAt))}</span>
+                <span class="meta-val">${escapeHtml(fmtTime(m.lastCheckedAt))}${
+                  m.lastStatusCode ? ` (${m.lastStatusCode})` : ''
+                }</span>
               </div>
               <div class="meta-row">
                 <span class="meta-label">Channels</span>
@@ -138,6 +171,7 @@
               <button class="btn btn-secondary btn-sm" data-action="check" data-id="${m.id}">Check</button>
               <button class="btn btn-secondary btn-sm" data-action="logs" data-id="${m.id}">Logs</button>
               <button class="btn btn-secondary btn-sm" data-action="edit" data-id="${m.id}">Edit</button>
+              <button class="btn btn-secondary btn-sm" data-action="clone" data-id="${m.id}">Clone</button>
               <button class="btn btn-secondary btn-sm" data-action="toggle" data-id="${m.id}">${
                 m.enabled ? 'Pause' : 'Resume'
               }</button>
@@ -309,6 +343,74 @@
     );
   }
 
+  function renderExtraRules() {
+    const container = $('m-extra-rules');
+    if (state.extraRulesDraft.length === 0) {
+      container.innerHTML = '';
+      return;
+    }
+    container.innerHTML = state.extraRulesDraft
+      .map(
+        (r, idx) => `
+      <div class="extra-rule-box" data-rule-idx="${idx}">
+        <div class="extra-rule-top">
+          <input type="text" data-rfield="label" placeholder="Label (e.g. S)" value="${escapeHtml(r.label || '')}" />
+          <button type="button" class="icon-btn" data-remove-rule="${idx}">x</button>
+        </div>
+        <div class="field-row">
+          <select data-rfield="extractMode" class="flex-1">
+            <option value="css_text" ${r.extractMode === 'css_text' ? 'selected' : ''}>CSS Text</option>
+            <option value="css_attr" ${r.extractMode === 'css_attr' ? 'selected' : ''}>CSS Attr</option>
+            <option value="css_count" ${r.extractMode === 'css_count' ? 'selected' : ''}>CSS Count</option>
+            <option value="json_path" ${r.extractMode === 'json_path' ? 'selected' : ''}>JSON Path</option>
+            <option value="regex" ${r.extractMode === 'regex' ? 'selected' : ''}>Regex</option>
+            <option value="full_text" ${r.extractMode === 'full_text' ? 'selected' : ''}>Full Text</option>
+          </select>
+          <select data-rfield="transform" class="w-110">
+            <option value="trim" ${r.transform === 'trim' ? 'selected' : ''}>Trim</option>
+            <option value="number" ${r.transform === 'number' ? 'selected' : ''}>Number</option>
+            <option value="lowercase" ${r.transform === 'lowercase' ? 'selected' : ''}>Lower</option>
+            <option value="none" ${r.transform === 'none' ? 'selected' : ''}>None</option>
+          </select>
+        </div>
+        <input type="text" data-rfield="selector" placeholder="Selector / Path / Regex" value="${escapeHtml(r.selector || '')}" />
+        <div class="field-row">
+          <select data-rfield="conditionOp" class="flex-1">
+            <option value="contains" ${r.conditionOp === 'contains' ? 'selected' : ''}>Contains</option>
+            <option value="not_contains" ${r.conditionOp === 'not_contains' ? 'selected' : ''}>Not Contains</option>
+            <option value="equals" ${r.conditionOp === 'equals' ? 'selected' : ''}>Equals</option>
+            <option value="not_equals" ${r.conditionOp === 'not_equals' ? 'selected' : ''}>Not Equals</option>
+            <option value="lt" ${r.conditionOp === 'lt' ? 'selected' : ''}>&lt;</option>
+            <option value="lte" ${r.conditionOp === 'lte' ? 'selected' : ''}>&lt;=</option>
+            <option value="gt" ${r.conditionOp === 'gt' ? 'selected' : ''}>&gt;</option>
+            <option value="gte" ${r.conditionOp === 'gte' ? 'selected' : ''}>&gt;=</option>
+            <option value="regex" ${r.conditionOp === 'regex' ? 'selected' : ''}>Regex</option>
+            <option value="exists" ${r.conditionOp === 'exists' ? 'selected' : ''}>Exists</option>
+            <option value="not_exists" ${r.conditionOp === 'not_exists' ? 'selected' : ''}>Not Exists</option>
+            <option value="changed" ${r.conditionOp === 'changed' ? 'selected' : ''}>Changed</option>
+          </select>
+          <input type="text" data-rfield="conditionValue" class="flex-1" placeholder="Target" value="${escapeHtml(r.conditionValue || '')}" />
+        </div>
+      </div>
+    `
+      )
+      .join('');
+  }
+
+  function readExtraRulesFromDom() {
+    return Array.from($('m-extra-rules').querySelectorAll('.extra-rule-box')).map((box) => {
+      const get = (f) => box.querySelector(`[data-rfield="${f}"]`).value;
+      return {
+        label: get('label').trim() || undefined,
+        extractMode: get('extractMode'),
+        selector: get('selector').trim(),
+        transform: get('transform'),
+        conditionOp: get('conditionOp'),
+        conditionValue: get('conditionValue'),
+      };
+    });
+  }
+
   function openMonitorModal(monitor = null) {
     $('monitor-modal-title').textContent = monitor ? `Edit: ${monitor.name}` : 'New Monitor';
     $('m-id').value = monitor?.id || '';
@@ -327,11 +429,17 @@
     $('m-transform').value = monitor?.transform || 'trim';
     $('m-condition-op').value = monitor?.conditionOp || 'contains';
     $('m-condition-value').value = monitor?.conditionValue || '';
+    $('m-rules-logic').value = monitor?.rulesLogic || 'AND';
+    state.extraRulesDraft = Array.isArray(monitor?.extraRules)
+      ? monitor.extraRules.map((r) => ({ ...r }))
+      : [];
+    renderExtraRules();
     $('m-trigger-mode').value = monitor?.triggerMode || 'on_transition';
     $('m-interval').value = String(monitor?.intervalSeconds ?? 300);
     $('m-cooldown').value = String(monitor?.cooldownMinutes ?? 60);
     $('m-message-template').value = monitor?.messageTemplate || '';
     $('m-case-sensitive').checked = Boolean(monitor?.caseSensitive);
+    $('m-notify-recovery').checked = Boolean(monitor?.notifyOnRecovery);
     $('m-enabled').checked = monitor ? monitor.enabled : true;
 
     renderMonitorChannelCheckboxes(monitor?.channelIds || []);
@@ -386,6 +494,8 @@
           conditionOp: $('m-condition-op').value,
           conditionValue: $('m-condition-value').value,
           caseSensitive: $('m-case-sensitive').checked,
+          extraRules: readExtraRulesFromDom(),
+          rulesLogic: $('m-rules-logic').value,
           includePreview,
         }),
       });
@@ -630,6 +740,77 @@
     $('btn-inspect-page').addEventListener('click', () => void runInspect(true));
     $('btn-test-extract').addEventListener('click', () => void runInspect(false));
 
+    $('monitor-search').addEventListener('input', (e) => {
+      state.filterQuery = e.target.value;
+      renderMonitors();
+    });
+    $('monitor-status-filter').addEventListener('change', (e) => {
+      state.filterStatus = e.target.value;
+      renderMonitors();
+    });
+    $('btn-check-all').addEventListener('click', async () => {
+      $('btn-check-all').disabled = true;
+      try {
+        const res = await api('/api/monitors/check-all', { method: 'POST', body: '{}' });
+        toast(`Checked ${res.checked}/${res.total}`);
+        await refreshAll();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        $('btn-check-all').disabled = false;
+      }
+    });
+    $('btn-export').addEventListener('click', async () => {
+      try {
+        const data = await api('/api/export');
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'notifme-backup.json';
+        a.click();
+        URL.revokeObjectURL(url);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+    $('btn-import').addEventListener('click', () => $('import-file').click());
+    $('import-file').addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const res = await api('/api/import', { method: 'POST', body: text });
+        toast(`Imported ${res.importedMonitors} monitors, ${res.importedChannels} channels`);
+        await refreshAll();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        e.target.value = '';
+      }
+    });
+
+    $('btn-add-rule').addEventListener('click', () => {
+      state.extraRulesDraft = readExtraRulesFromDom();
+      state.extraRulesDraft.push({
+        label: `Rule ${state.extraRulesDraft.length + 2}`,
+        extractMode: $('m-extract-mode').value,
+        selector: '',
+        transform: $('m-transform').value,
+        conditionOp: $('m-condition-op').value,
+        conditionValue: $('m-condition-value').value,
+      });
+      renderExtraRules();
+    });
+    $('m-extra-rules').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-remove-rule]');
+      if (!btn) return;
+      const idx = Number(btn.dataset.removeRule);
+      state.extraRulesDraft = readExtraRulesFromDom();
+      state.extraRulesDraft.splice(idx, 1);
+      renderExtraRules();
+    });
+
     $('c-type').addEventListener('change', () => {
       renderChannelFields($('c-type').value, {});
     });
@@ -689,9 +870,12 @@
         conditionOp: $('m-condition-op').value,
         conditionValue: $('m-condition-value').value,
         caseSensitive: $('m-case-sensitive').checked,
+        extraRules: readExtraRulesFromDom(),
+        rulesLogic: $('m-rules-logic').value,
         triggerMode: $('m-trigger-mode').value,
         intervalSeconds: Number($('m-interval').value || 300),
         cooldownMinutes: Number($('m-cooldown').value || 60),
+        notifyOnRecovery: $('m-notify-recovery').checked,
         channelIds,
         messageTemplate: $('m-message-template').value.trim() || null,
         enabled: $('m-enabled').checked,
@@ -749,6 +933,10 @@
       try {
         if (action === 'edit') {
           openMonitorModal(monitor);
+        } else if (action === 'clone') {
+          await api(`/api/monitors/${id}/clone`, { method: 'POST', body: '{}' });
+          toast('Cloned');
+          await refreshAll();
         } else if (action === 'check') {
           btn.disabled = true;
           const res = await api(`/api/monitors/${id}/check`, { method: 'POST', body: '{}' });
