@@ -73,6 +73,21 @@ code {
   padding: 22px;
 }
 
+.auth-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.auth-logo {
+  width: 52px;
+  height: 52px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  display: block;
+}
+
 .brand-title {
   font-family: var(--mono);
   font-weight: 700;
@@ -92,7 +107,7 @@ code {
 .topbar {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
   gap: 12px;
   padding: 12px 28px;
   background: var(--surface-3);
@@ -101,6 +116,20 @@ code {
   top: 0;
   z-index: 20;
   flex-wrap: wrap;
+}
+
+.topbar-brand {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+.topbar-logo {
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  display: block;
 }
 
 .topbar-actions {

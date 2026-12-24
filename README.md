@@ -1,3 +1,7 @@
+<p>
+  <img src="public/logo-192.png" alt="NotifMe" width="56" />
+</p>
+
 # NotifMe
 
 Self-hosted, lightweight website inspection and condition-based notification server. Give it any webpage or JSON API URL, pick what to inspect on the page, define a condition, and get notified when that condition becomes true.

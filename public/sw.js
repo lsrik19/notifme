@@ -18,6 +18,8 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(data.title, {
       body: data.body,
+      icon: '/logo-192.png',
+      badge: '/favicon-32.png',
       tag: data.monitorId || 'notifme-alert',
       data: { url: data.url || '/' },
     })
