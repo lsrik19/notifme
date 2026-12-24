@@ -1,21 +1,21 @@
 :root {
-  --bg: #e5e7df;
-  --bg-subtle: #e9eae3;
-  --surface: #fdfdf9;
-  --surface-2: #f4f4ee;
-  --surface-3: #f1f1ec;
-  --border: #c1c3b8;
-  --border-soft: #d2d3ca;
-  --border-strong: #9fa396;
-  --lip: #d2d4c9;
-  --text: #151515;
-  --muted: #686b61;
+  --bg: #141513;
+  --bg-subtle: #1b1c19;
+  --surface: #1e1f1c;
+  --surface-2: #252622;
+  --surface-3: #191a17;
+  --border: #353730;
+  --border-soft: #2b2d27;
+  --border-strong: #4d5046;
+  --lip: #0b0c0a;
+  --text: #eeefe9;
+  --muted: #9b9d92;
   --ph-yellow: #f7a501;
-  --ph-yellow-hover: #eea022;
-  --ph-yellow-border: #bb7f07;
-  --ph-yellow-lip: #bc8004;
+  --ph-yellow-hover: #ffae0c;
+  --ph-yellow-border: #b87b00;
+  --ph-yellow-lip: #7a5100;
   --ph-orange: #f15a24;
-  --ph-blue: #2f80ff;
+  --ph-blue: #5ca0ff;
   --ph-green: #73a752;
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
@@ -44,7 +44,7 @@ body {
 code {
   font-family: var(--mono);
   background: var(--surface-2);
-  border: 1px solid var(--border-soft);
+  border: 1px solid var(--border);
   color: var(--text);
   padding: 1px 6px;
   border-radius: 4px;
@@ -292,9 +292,9 @@ code {
 
 .candidate-btn:hover,
 .candidate-btn.active {
-  color: var(--text);
+  color: var(--ph-yellow);
   border-color: var(--ph-yellow-border);
-  background: #f7a5011a;
+  background: #2c2414;
 }
 
 /* Cards */
@@ -389,27 +389,27 @@ code {
 }
 
 .badge-solid {
-  background: #eaf4e2;
-  color: #2f5e1a;
-  border-color: var(--ph-green);
+  background: #1f3318;
+  color: #9cd67a;
+  border-color: #4f7a38;
 }
 
 .badge-outline {
-  background: #f7a5011a;
-  color: #7c5300;
-  border-color: var(--ph-yellow-border);
+  background: #2c2414;
+  color: #f7b844;
+  border-color: #8f630a;
 }
 
 .badge-muted {
-  background: var(--bg-subtle);
+  background: var(--surface-2);
   color: var(--muted);
-  border-color: var(--border-soft);
+  border-color: var(--border);
 }
 
 .badge-error {
-  background: #fdf0ed;
-  color: #b43612;
-  border: 1px solid #eeaa9c;
+  background: #351b16;
+  color: #ff8e72;
+  border-color: #8a3826;
 }
 
 /* Tactile PostHog Buttons */
@@ -425,14 +425,14 @@ code {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  background: var(--surface);
+  background: var(--surface-2);
   color: var(--text);
   box-shadow: 0 2px 0 var(--lip);
   transition: transform 0.08s ease, box-shadow 0.08s ease, background 0.12s ease;
 }
 
 .btn:hover:not(:disabled) {
-  background: var(--surface-2);
+  background: #2e302b;
   border-color: var(--border-strong);
 }
 
@@ -453,7 +453,7 @@ code {
 
 .btn-primary {
   background: var(--ph-yellow);
-  color: #151515;
+  color: #141513;
   border-color: var(--ph-yellow-border);
   box-shadow: 0 2px 0 var(--ph-yellow-lip);
 }
@@ -468,7 +468,7 @@ code {
 }
 
 .btn-secondary {
-  background: var(--surface);
+  background: var(--surface-2);
   color: var(--text);
   border-color: var(--border);
 }
@@ -483,18 +483,18 @@ code {
 .btn-ghost:hover:not(:disabled) {
   color: var(--text);
   background: var(--surface-2);
-  border-color: var(--border-soft);
+  border-color: var(--border);
 }
 
 .btn-danger {
-  background: #fdf5f3;
-  color: #b43612;
-  border-color: #eeaa9c;
-  box-shadow: 0 2px 0 #e6cdc7;
+  background: #2d1814;
+  color: #ff987e;
+  border-color: #7d3627;
+  box-shadow: 0 2px 0 #160a08;
 }
 
 .btn-danger:hover:not(:disabled) {
-  background: #fbe8e3;
+  background: #3b1f1a;
   border-color: var(--ph-orange);
 }
 
@@ -503,7 +503,7 @@ code {
 }
 
 .icon-btn {
-  background: var(--surface);
+  background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: 4px;
   color: var(--muted);
@@ -518,7 +518,7 @@ code {
 .icon-btn:hover {
   color: var(--text);
   border-color: var(--border-strong);
-  background: var(--surface-2);
+  background: #2e302b;
 }
 
 /* Forms */
@@ -529,7 +529,7 @@ input[type='number'],
 select,
 textarea {
   width: 100%;
-  background: var(--surface);
+  background: var(--bg);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -543,7 +543,7 @@ select:focus,
 textarea:focus {
   outline: none;
   border-color: var(--ph-blue);
-  box-shadow: 0 0 0 2px #2f80ff26;
+  box-shadow: 0 0 0 2px #5ca0ff33;
 }
 
 .field {
@@ -594,7 +594,7 @@ textarea:focus {
 
 .form-section {
   background: var(--surface-2);
-  border: 1px solid var(--border-soft);
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 12px 14px;
   margin-bottom: 12px;
@@ -631,7 +631,7 @@ textarea:focus {
   align-items: center;
   gap: 6px;
   padding: 5px 9px;
-  background: var(--surface);
+  background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 6px;
   font-size: 12px;
@@ -659,7 +659,7 @@ textarea:focus {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(21, 21, 21, 0.48);
+  background: rgba(0, 0, 0, 0.72);
 }
 
 .modal-dialog {
@@ -668,9 +668,9 @@ textarea:focus {
   max-width: 520px;
   max-height: 92vh;
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 8px;
-  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.65);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -713,7 +713,7 @@ textarea:focus {
   align-items: center;
   gap: 10px;
   padding-top: 12px;
-  border-top: 1px solid var(--border-soft);
+  border-top: 1px solid var(--border);
   margin-top: 8px;
   flex-wrap: wrap;
 }
@@ -752,7 +752,7 @@ textarea:focus {
 
 .inspect-result-box {
   background: var(--surface-2);
-  border: 1px solid var(--border-soft);
+  border: 1px solid var(--border);
   border-radius: 6px;
   padding: 9px 11px;
   font-size: 12px;
@@ -767,7 +767,7 @@ textarea:focus {
   place-items: center;
   text-align: center;
   padding: 20px;
-  background: var(--surface-2);
+  background: var(--bg);
   border: 1px dashed var(--border);
   border-radius: 8px;
   color: var(--muted);
@@ -787,7 +787,7 @@ textarea:focus {
   flex: 1;
   margin: 0;
   padding: 12px;
-  background: var(--surface-2);
+  background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 8px;
   overflow: auto;
@@ -843,7 +843,7 @@ th {
 
 .error-text {
   font-family: var(--mono);
-  color: #b43612;
+  color: #ff8e72;
   font-size: 11px;
 }
 
@@ -859,11 +859,11 @@ th {
 }
 
 .toast {
-  background: var(--surface);
-  border: 1px solid var(--border);
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
   border-left: 4px solid var(--ph-green);
   border-radius: 6px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   color: var(--text);
   padding: 9px 13px;
   font-family: var(--mono);
