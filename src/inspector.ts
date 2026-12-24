@@ -307,7 +307,52 @@ export function extractValue(
     };
   }
 
-  // CSS modes (css_text, css_html, css_attr, css_count)
+  // Embedded <script> JSON mode: "<cssSelector> :: <jsonPath>" or "<jsonPath>" (searches ld+json / __NEXT_DATA__)
+  if (extractMode === 'script_json') {
+    if (!selector.trim()) {
+      return { value: null, rawValue: null, exists: false, matchCount: 0 };
+    }
+    const sepIdx = selector.indexOf('::');
+    const scriptSelector =
+      sepIdx >= 0
+        ? selector.slice(0, sepIdx).trim() || 'script[type="application/ld+json"], script#__NEXT_DATA__'
+        : 'script[type="application/ld+json"], script#__NEXT_DATA__';
+    const jsonPathExpr = sepIdx >= 0 ? selector.slice(sepIdx + 2).trim() : selector.trim();
+
+    const $ = getCheerio().load(body);
+    const scripts = $(scriptSelector);
+    if (scripts.length === 0) {
+      return { value: null, rawValue: null, exists: false, matchCount: 0 };
+    }
+
+    for (let i = 0; i < scripts.length; i++) {
+      const rawJson = $(scripts[i]).html()?.trim() || $(scripts[i]).text().trim();
+      if (!rawJson) continue;
+      try {
+        const parsed = JSON.parse(rawJson) as unknown;
+        const candidates = Array.isArray(parsed) ? parsed : [parsed];
+        for (const candidate of candidates) {
+          const found = resolveJsonPath(candidate, jsonPathExpr);
+          if (found !== undefined) {
+            const rawValue =
+              found === null ? 'null' : typeof found === 'object' ? JSON.stringify(found) : String(found);
+            return {
+              value: applyTransform(rawValue, transform),
+              rawValue,
+              exists: true,
+              matchCount: scripts.length,
+            };
+          }
+        }
+      } catch {
+        // Ignore malformed script JSON blocks and continue
+      }
+    }
+
+    return { value: null, rawValue: null, exists: false, matchCount: scripts.length };
+  }
+
+  // CSS modes (css_text, css_all_text, css_html, css_attr, css_count)
   if (!selector.trim()) {
     return { value: null, rawValue: null, exists: false, matchCount: 0 };
   }
@@ -328,6 +373,24 @@ export function extractValue(
 
   if (count === 0) {
     return { value: null, rawValue: null, exists: false, matchCount: 0 };
+  }
+
+  if (extractMode === 'css_all_text') {
+    const texts: string[] = [];
+    matched.each((_, el) => {
+      const t = $(el).text().replace(/\s+/g, ' ').trim();
+      if (t) texts.push(t);
+    });
+    if (texts.length === 0) {
+      return { value: null, rawValue: null, exists: false, matchCount: count };
+    }
+    const rawValue = texts.join(' | ');
+    return {
+      value: applyTransform(rawValue, transform),
+      rawValue,
+      exists: true,
+      matchCount: count,
+    };
   }
 
   const first = matched.first();
@@ -425,15 +488,15 @@ export function buildPreviewHtml(html: string, baseUrl: string): string {
   const pickerStyle = `
     <style id="__notifme_picker_style">
       .__notifme-hover {
-        outline: 2px solid #6366f1 !important;
+        outline: 2px dashed #111111 !important;
+        box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.9) !important;
         outline-offset: 2px !important;
-        background-color: rgba(99, 102, 241, 0.12) !important;
         cursor: crosshair !important;
       }
       .__notifme-selected {
-        outline: 3px solid #10b981 !important;
+        outline: 3px solid #000000 !important;
+        box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.95) !important;
         outline-offset: 2px !important;
-        background-color: rgba(16, 185, 129, 0.16) !important;
       }
     </style>
   `;
@@ -443,56 +506,171 @@ export function buildPreviewHtml(html: string, baseUrl: string): string {
       (function () {
         var hovered = null;
         var selected = null;
+        var STABLE_ATTRS = [
+          'data-testid', 'data-test', 'data-qa', 'data-cy', 'itemprop',
+          'name', 'aria-label', 'data-sku', 'data-size', 'role'
+        ];
+        var UTILITY_CLASS_RE = /^(flex|grid|block|inline|hidden|relative|absolute|fixed|sticky|w-|h-|min-|max-|p-|px-|py-|pt-|pb-|pl-|pr-|m-|mx-|my-|mt-|mb-|ml-|mr-|text-|font-|bg-|border|rounded|shadow|gap-|space-|items-|justify-|col-|row-|z-|opacity-|overflow-|transition|duration-|hover:|focus:|sm:|md:|lg:|xl:)/;
+        var HASH_CLASS_RE = /^(css-|sc-|jsx-|svelte-|astro-|_[a-z0-9]{4,}$|[a-z0-9_-]+__[a-z0-9_-]{4,}$)/i;
 
         function cssEscape(str) {
           if (window.CSS && CSS.escape) return CSS.escape(str);
           return String(str).replace(/([^a-zA-Z0-9_-])/g, '\\\\$1');
         }
 
-        function computeSelector(el) {
-          if (!el || el.nodeType !== 1) return '';
-          if (el.id) {
-            var idSel = '#' + cssEscape(el.id);
-            try {
-              if (document.querySelectorAll(idSel).length === 1) return idSel;
-            } catch (e) {}
+        function isUnique(sel) {
+          try {
+            return document.querySelectorAll(sel).length === 1;
+          } catch (e) {
+            return false;
           }
-          var parts = [];
-          var cur = el;
-          while (cur && cur.nodeType === 1 && cur.tagName.toLowerCase() !== 'html') {
-            var tag = cur.tagName.toLowerCase();
-            if (cur.id) {
-              var seg = '#' + cssEscape(cur.id);
-              parts.unshift(seg);
-              break;
+        }
+
+        function isStableId(id) {
+          if (!id || id.length > 50) return false;
+          if (/^:r[0-9a-z]+:$/i.test(id)) return false; // React useId
+          if (/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(id)) return false; // UUID
+          if (/[0-9]{5,}|[0-9a-f]{10,}/i.test(id)) return false; // generated suffix
+          if (/^(ember|yui|react-select|headlessui|radix-)/i.test(id)) return false;
+          return true;
+        }
+
+        function getSemanticClasses(el) {
+          return Array.from(el.classList || []).filter(function (c) {
+            if (!c || c.startsWith('__notifme-') || c.length > 45) return false;
+            if (UTILITY_CLASS_RE.test(c) || HASH_CLASS_RE.test(c)) return false;
+            return true;
+          });
+        }
+
+        function getAttrSelector(el) {
+          var tag = el.tagName.toLowerCase();
+          for (var i = 0; i < STABLE_ATTRS.length; i++) {
+            var attr = STABLE_ATTRS[i];
+            var val = el.getAttribute(attr);
+            if (val && val.length <= 80 && val.indexOf('"') === -1 && val.indexOf('\\n') === -1) {
+              var s1 = '[' + attr + '="' + val.replace(/\\\\/g, '\\\\\\\\') + '"]';
+              if (isUnique(s1)) return s1;
+              var s2 = tag + s1;
+              if (isUnique(s2)) return s2;
             }
-            var classes = Array.from(cur.classList || []).filter(function (c) {
-              return c && !c.startsWith('__notifme-');
+          }
+          return null;
+        }
+
+        function getAnchor(el) {
+          if (isStableId(el.id)) {
+            var idSel = '#' + cssEscape(el.id);
+            if (isUnique(idSel)) return idSel;
+          }
+          var attrSel = getAttrSelector(el);
+          if (attrSel) return attrSel;
+          return null;
+        }
+
+        function buildSegment(el, includeNth) {
+          var tag = el.tagName.toLowerCase();
+          for (var i = 0; i < STABLE_ATTRS.length; i++) {
+            var attr = STABLE_ATTRS[i];
+            var val = el.getAttribute(attr);
+            if (val && val.length <= 60 && val.indexOf('"') === -1 && val.indexOf('\\n') === -1) {
+              return tag + '[' + attr + '="' + val.replace(/\\\\/g, '\\\\\\\\') + '"]';
+            }
+          }
+          var classes = getSemanticClasses(el);
+          var seg = tag;
+          if (classes.length > 0) {
+            seg += classes.slice(0, 2).map(function (c) { return '.' + cssEscape(c); }).join('');
+          }
+          if (includeNth && el.parentElement) {
+            var siblings = Array.from(el.parentElement.children).filter(function (s) {
+              return s.tagName === el.tagName;
             });
-            var part = tag;
-            if (classes.length > 0) {
-              var classStr = classes.slice(0, 2).map(function (c) { return '.' + cssEscape(c); }).join('');
-              part += classStr;
+            if (siblings.length > 1) {
+              seg += ':nth-of-type(' + (siblings.indexOf(el) + 1) + ')';
             }
-            var parent = cur.parentElement;
-            if (parent) {
-              var siblings = Array.from(parent.children).filter(function (s) {
-                return s.tagName === cur.tagName;
-              });
-              if (siblings.length > 1) {
-                var idx = siblings.indexOf(cur) + 1;
-                part += ':nth-of-type(' + idx + ')';
+          }
+          return seg;
+        }
+
+        function computeSelectors(el) {
+          var candidates = [];
+          if (!el || el.nodeType !== 1) return { primary: '', candidates: [] };
+
+          // 1. Direct stable ID or semantic attribute
+          var directAnchor = getAnchor(el);
+          if (directAnchor) {
+            candidates.push({ label: 'Semantic', selector: directAnchor });
+          }
+
+          // 2. Semantic ancestor + descendant shortcut (resilient to wrapper divs)
+          var leafSeg = buildSegment(el, false);
+          var anc = el.parentElement;
+          var depth = 0;
+          while (anc && anc.nodeType === 1 && anc.tagName.toLowerCase() !== 'html' && depth < 14) {
+            var ancAnchor = getAnchor(anc);
+            if (ancAnchor) {
+              var descCandidate = ancAnchor + ' ' + leafSeg;
+              if (isUnique(descCandidate)) {
+                candidates.push({ label: 'Anchored', selector: descCandidate });
+                break;
               }
             }
-            parts.unshift(part);
-            var candidate = parts.join(' > ');
-            try {
-              if (document.querySelectorAll(candidate).length === 1) return candidate;
-            } catch (e) {}
-            cur = cur.parentElement;
-            if (parts.length >= 6) break;
+            anc = anc.parentElement;
+            depth++;
           }
-          return parts.join(' > ');
+
+          // 3. Structural path (up to 18 levels, stops at unique semantic anchor)
+          var parts = [];
+          var cur = el;
+          var steps = 0;
+          while (cur && cur.nodeType === 1 && cur.tagName.toLowerCase() !== 'html' && steps < 18) {
+            var anchor = steps > 0 ? getAnchor(cur) : null;
+            if (anchor) {
+              parts.unshift(anchor);
+              var anchoredPath = parts.join(' > ');
+              if (isUnique(anchoredPath)) {
+                candidates.push({ label: 'Path', selector: anchoredPath });
+                break;
+              }
+            } else {
+              parts.unshift(buildSegment(cur, true));
+              var pathCandidate = parts.join(' > ');
+              if (isUnique(pathCandidate)) {
+                candidates.push({ label: 'Path', selector: pathCandidate });
+                break;
+              }
+            }
+            cur = cur.parentElement;
+            steps++;
+          }
+
+          if (candidates.length === 0 && parts.length > 0) {
+            candidates.push({ label: 'Path', selector: parts.join(' > ') });
+          }
+
+          // 4. Text-anchored Cheerio selector (great for buttons/labels without stable classes)
+          var txt = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+          if (txt && txt.length >= 2 && txt.length <= 40 && txt.indexOf('"') === -1) {
+            var tag = el.tagName.toLowerCase();
+            candidates.push({ label: 'Text', selector: tag + ':contains("' + txt + '")' });
+          }
+
+          // Deduplicate while preserving priority order
+          var seen = {};
+          var unique = [];
+          for (var k = 0; k < candidates.length; k++) {
+            var c = candidates[k];
+            if (c.selector && !seen[c.selector]) {
+              seen[c.selector] = true;
+              unique.push(c);
+            }
+          }
+
+          return {
+            primary: unique.length > 0 ? unique[0].selector : '',
+            candidates: unique
+          };
         }
 
         document.addEventListener('mouseover', function (e) {
@@ -519,11 +697,12 @@ export function buildPreviewHtml(html: string, baseUrl: string): string {
           selected.classList.remove('__notifme-hover');
           selected.classList.add('__notifme-selected');
 
-          var selector = computeSelector(target);
+          var result = computeSelectors(target);
           var text = (target.innerText || target.textContent || '').replace(/\\s+/g, ' ').trim();
           window.parent.postMessage({
             type: 'notifme-element-selected',
-            selector: selector,
+            selector: result.primary,
+            candidates: result.candidates,
             text: text.slice(0, 500),
             tag: target.tagName.toLowerCase()
           }, '*');
@@ -717,6 +896,8 @@ export async function inspectUrl(
   const isHtml = fetched.contentType.includes('html') || fetched.body.trimStart().startsWith('<');
   const previewHtml =
     params.includePreview && isHtml ? buildPreviewHtml(fetched.body, fetched.finalUrl) : undefined;
+  const structuredHints =
+    params.includePreview && isHtml ? detectStructuredHints(fetched.body) : undefined;
 
   return {
     url: params.url,
@@ -731,7 +912,20 @@ export async function inspectUrl(
     conditionMet: params.conditionOp || allRules.length > 1 ? evaluated.conditionMet : undefined,
     conditionReason: params.conditionOp || allRules.length > 1 ? evaluated.conditionReason : undefined,
     ruleResults: allRules.length > 1 ? evaluated.ruleResults : undefined,
+    structuredHints,
     previewHtml,
     rawPreview: params.includePreview && !isHtml ? fetched.body.slice(0, 12000) : undefined,
   };
+}
+
+function detectStructuredHints(html: string): string[] {
+  const $ = getCheerio().load(html);
+  const hints: string[] = [];
+  if ($('script[type="application/ld+json"]').length > 0) {
+    hints.push('ld+json');
+  }
+  if ($('script#__NEXT_DATA__').length > 0) {
+    hints.push('#__NEXT_DATA__');
+  }
+  return hints;
 }

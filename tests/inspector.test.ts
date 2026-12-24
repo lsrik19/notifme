@@ -60,11 +60,64 @@ test('extractValue and resolveJsonPath handle nested JSON arrays and keys', () =
   assert.equal(res.exists, true);
 });
 
-test('buildPreviewHtml strips page scripts and injects base + picker script', () => {
+test('buildPreviewHtml strips page scripts and injects base + smart selector picker script', () => {
   const preview = buildPreviewHtml(sampleHtml, 'https://example.com/product');
   assert.equal(preview.includes("alert('xss')"), false);
   assert.equal(preview.includes('<base href="https://example.com/product"'), true);
   assert.equal(preview.includes('notifme-element-selected'), true);
+  assert.equal(preview.includes('STABLE_ATTRS'), true);
+  assert.equal(preview.includes('isStableId'), true);
+});
+
+test('extractValue supports css_all_text, Cheerio :contains, and script_json (ld+json / __NEXT_DATA__)', () => {
+  const complexHtml = `
+    <html>
+      <head>
+        <script type="application/ld+json">
+          {"@type":"Product","offers":{"availability":"https://schema.org/InStock","price":1499}}
+        </script>
+        <script id="__NEXT_DATA__" type="application/json">
+          {"props":{"pageProps":{"product":{"stock":7}}}}
+        </script>
+      </head>
+      <body>
+        <div class="sizes">
+          <button disabled>XS</button>
+          <button>S</button>
+          <button>M</button>
+        </div>
+      </body>
+    </html>
+  `;
+
+  const allText = extractValue(complexHtml, 'text/html', {
+    extractMode: 'css_all_text',
+    selector: '.sizes button:not([disabled])',
+    transform: 'trim',
+  });
+  assert.equal(allText.value, 'S | M');
+  assert.equal(allText.matchCount, 2);
+
+  const containsText = extractValue(complexHtml, 'text/html', {
+    extractMode: 'css_text',
+    selector: '.sizes button:contains("S"):not([disabled])',
+    transform: 'trim',
+  });
+  assert.equal(containsText.value, 'S');
+
+  const ldJson = extractValue(complexHtml, 'text/html', {
+    extractMode: 'script_json',
+    selector: 'offers.availability',
+    transform: 'trim',
+  });
+  assert.equal(ldJson.value, 'https://schema.org/InStock');
+
+  const nextData = extractValue(complexHtml, 'text/html', {
+    extractMode: 'script_json',
+    selector: 'script#__NEXT_DATA__ :: props.pageProps.product.stock',
+    transform: 'number',
+  });
+  assert.equal(nextData.value, '7');
 });
 
 test('validateOutboundUrl blocks private IPs and localhost when allowPrivateNetworks is false', async () => {

@@ -165,9 +165,11 @@
                     <label for="m-extract-mode">Type</label>
                     <select id="m-extract-mode">
                       <option value="css_text">CSS Text</option>
+                      <option value="css_all_text">CSS All Matches</option>
                       <option value="css_attr">CSS Attr</option>
                       <option value="css_html">CSS HTML</option>
                       <option value="css_count">CSS Count</option>
+                      <option value="script_json">Script JSON (ld+json)</option>
                       <option value="json_path">JSON Path</option>
                       <option value="regex">Regex</option>
                       <option value="full_text">Full Text</option>
@@ -186,11 +188,12 @@
                 <div class="field" id="field-selector">
                   <label for="m-selector">Selector / Path</label>
                   <div class="input-with-btn">
-                    <input id="m-selector" type="text" placeholder=".price, #status, data.price" />
+                    <input id="m-selector" type="text" placeholder=".price, #status, offers.availability" />
                     <button type="button" id="btn-test-extract" class="btn btn-secondary btn-sm">
                       Test
                     </button>
                   </div>
+                  <div id="selector-candidates" class="selector-candidates hidden"></div>
                 </div>
                 <div class="field hidden" id="field-attr-name">
                   <label for="m-attr-name">Attribute</label>
@@ -290,6 +293,7 @@
               <div id="inspect-result-box" class="inspect-result-box hidden">
                 <div><strong>Value:</strong> <code id="inspect-extracted"></code></div>
                 <div id="inspect-condition-line"></div>
+                <div id="inspect-meta-line" class="muted"></div>
               </div>
 
               <div id="preview-placeholder" class="preview-placeholder">

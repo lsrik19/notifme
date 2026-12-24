@@ -17,9 +17,11 @@ const AUTH_COOKIE = 'notifme_session';
 
 const extractModeEnum = z.enum([
   'css_text',
+  'css_all_text',
   'css_html',
   'css_attr',
   'css_count',
+  'script_json',
   'json_path',
   'regex',
   'full_text',

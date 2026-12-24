@@ -360,8 +360,10 @@
         <div class="field-row">
           <select data-rfield="extractMode" class="flex-1">
             <option value="css_text" ${r.extractMode === 'css_text' ? 'selected' : ''}>CSS Text</option>
+            <option value="css_all_text" ${r.extractMode === 'css_all_text' ? 'selected' : ''}>CSS All</option>
             <option value="css_attr" ${r.extractMode === 'css_attr' ? 'selected' : ''}>CSS Attr</option>
             <option value="css_count" ${r.extractMode === 'css_count' ? 'selected' : ''}>CSS Count</option>
+            <option value="script_json" ${r.extractMode === 'script_json' ? 'selected' : ''}>Script JSON</option>
             <option value="json_path" ${r.extractMode === 'json_path' ? 'selected' : ''}>JSON Path</option>
             <option value="regex" ${r.extractMode === 'regex' ? 'selected' : ''}>Regex</option>
             <option value="full_text" ${r.extractMode === 'full_text' ? 'selected' : ''}>Full Text</option>
@@ -448,6 +450,9 @@
     $('inspect-status').textContent = 'IDLE';
     $('inspect-status').className = 'badge badge-muted';
     $('inspect-result-box').classList.add('hidden');
+    $('inspect-meta-line').textContent = '';
+    $('selector-candidates').innerHTML = '';
+    $('selector-candidates').classList.add('hidden');
     $('preview-placeholder').classList.remove('hidden');
     $('preview-iframe').classList.add('hidden');
     $('preview-iframe').removeAttribute('srcdoc');
@@ -511,6 +516,11 @@
           ? '<span class="badge badge-solid">TRUE</span>'
           : '<span class="badge badge-outline">FALSE</span>'
       } <span class="muted">${escapeHtml(res.conditionReason || '')}</span>`;
+      const metaParts = [`Matches: ${res.matchCount ?? 0}`];
+      if (Array.isArray(res.structuredHints) && res.structuredHints.length > 0) {
+        metaParts.push(`Embedded JSON: ${res.structuredHints.join(', ')}`);
+      }
+      $('inspect-meta-line').textContent = metaParts.join(' | ');
 
       if (includePreview) {
         $('preview-placeholder').classList.add('hidden');
@@ -539,10 +549,32 @@
     const data = event.data;
     if (!data || data.type !== 'notifme-element-selected') return;
     $('m-selector').value = data.selector || '';
-    if ($('m-extract-mode').value === 'full_text' || $('m-extract-mode').value === 'json_path') {
+    if (
+      $('m-extract-mode').value === 'full_text' ||
+      $('m-extract-mode').value === 'json_path' ||
+      $('m-extract-mode').value === 'script_json'
+    ) {
       $('m-extract-mode').value = 'css_text';
       syncMonitorFormVisibility();
     }
+
+    const candWrap = $('selector-candidates');
+    const cands = Array.isArray(data.candidates) ? data.candidates : [];
+    if (cands.length > 0) {
+      candWrap.innerHTML = cands
+        .map(
+          (c, i) => `
+        <button type="button" class="candidate-btn ${i === 0 ? 'active' : ''}" data-candidate-sel="${escapeHtml(c.selector)}" title="${escapeHtml(c.selector)}">
+          ${escapeHtml(c.label)}: ${escapeHtml(c.selector)}
+        </button>`
+        )
+        .join('');
+      candWrap.classList.remove('hidden');
+    } else {
+      candWrap.innerHTML = '';
+      candWrap.classList.add('hidden');
+    }
+
     toast(`Picked <${data.tag}>`);
     void runInspect(false);
   });
@@ -739,6 +771,16 @@
     $('m-condition-op').addEventListener('change', syncMonitorFormVisibility);
     $('btn-inspect-page').addEventListener('click', () => void runInspect(true));
     $('btn-test-extract').addEventListener('click', () => void runInspect(false));
+    $('selector-candidates').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-candidate-sel]');
+      if (!btn) return;
+      $('m-selector').value = btn.dataset.candidateSel || '';
+      $('selector-candidates')
+        .querySelectorAll('.candidate-btn')
+        .forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      void runInspect(false);
+    });
 
     $('monitor-search').addEventListener('input', (e) => {
       state.filterQuery = e.target.value;

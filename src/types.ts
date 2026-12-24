@@ -2,9 +2,11 @@ export type FetchMode = 'http' | 'browser';
 
 export type ExtractMode =
   | 'css_text'
+  | 'css_all_text'
   | 'css_html'
   | 'css_attr'
   | 'css_count'
+  | 'script_json'
   | 'json_path'
   | 'regex'
   | 'full_text';
@@ -184,6 +186,7 @@ export interface InspectResult {
   conditionMet?: boolean;
   conditionReason?: string;
   ruleResults?: RuleInspectBreakdown[];
+  structuredHints?: string[];
   previewHtml?: string;
   rawPreview?: string;
 }
