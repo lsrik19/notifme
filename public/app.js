@@ -1095,8 +1095,188 @@
     });
   }
 
+  function initCustomSelects() {
+    let activeMenu = null;
+    let activeTrigger = null;
+
+    const valueDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+
+    function closeMenu() {
+      if (activeMenu) {
+        activeMenu.remove();
+        activeMenu = null;
+      }
+      if (activeTrigger) {
+        activeTrigger.classList.remove('open');
+        activeTrigger.setAttribute('aria-expanded', 'false');
+        activeTrigger = null;
+      }
+    }
+
+    function syncTriggerLabel(select) {
+      const trigger = select._phTrigger;
+      if (!trigger) return;
+      const opt = select.options[select.selectedIndex] || select.options[0];
+      trigger.querySelector('.ph-select-label').textContent = opt ? opt.textContent : '';
+    }
+
+    function openMenu(select, trigger) {
+      if (activeTrigger === trigger) {
+        closeMenu();
+        return;
+      }
+      closeMenu();
+
+      const menu = document.createElement('div');
+      menu.className = 'ph-select-menu';
+      menu.setAttribute('role', 'listbox');
+
+      Array.from(select.options).forEach((opt) => {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'ph-select-option' + (opt.value === select.value ? ' selected' : '');
+        item.setAttribute('role', 'option');
+        item.setAttribute('aria-selected', opt.value === select.value ? 'true' : 'false');
+        item.innerHTML = `<span>${escapeHtml(opt.textContent)}</span>${
+          opt.value === select.value ? '<span class="ph-select-check">*</span>' : ''
+        }`;
+        item.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const changed = select.value !== opt.value;
+          select.value = opt.value;
+          syncTriggerLabel(select);
+          closeMenu();
+          trigger.focus();
+          if (changed) {
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        });
+        menu.appendChild(item);
+      });
+
+      document.body.appendChild(menu);
+      const rect = trigger.getBoundingClientRect();
+      const menuRect = menu.getBoundingClientRect();
+      const spaceBelow = window.innerHeight - rect.bottom - 10;
+      const openUp = spaceBelow < Math.min(menuRect.height, 260) && rect.top > spaceBelow;
+
+      menu.style.minWidth = `${Math.max(rect.width, 150)}px`;
+      menu.style.left = `${Math.min(rect.left, window.innerWidth - Math.max(rect.width, 150) - 8)}px`;
+      if (openUp) {
+        menu.style.bottom = `${window.innerHeight - rect.top + 4}px`;
+      } else {
+        menu.style.top = `${rect.bottom + 4}px`;
+      }
+
+      trigger.classList.add('open');
+      trigger.setAttribute('aria-expanded', 'true');
+      activeMenu = menu;
+      activeTrigger = trigger;
+
+      const selectedEl = menu.querySelector('.ph-select-option.selected');
+      if (selectedEl) selectedEl.scrollIntoView({ block: 'nearest' });
+    }
+
+    function enhanceSelect(select) {
+      if (select.dataset.phEnhanced === '1') {
+        syncTriggerLabel(select);
+        return;
+      }
+      select.dataset.phEnhanced = '1';
+
+      const wrap = document.createElement('div');
+      wrap.className = 'ph-select';
+      if (select.classList.contains('toolbar-select')) {
+        wrap.classList.add('toolbar-select');
+      } else if (select.classList.contains('w-110')) {
+        wrap.classList.add('w-110');
+      } else if (select.classList.contains('flex-1')) {
+        wrap.classList.add('flex-1');
+      }
+
+      select.parentNode.insertBefore(wrap, select);
+      select.classList.add('ph-select-native');
+      select.tabIndex = -1;
+
+      const trigger = document.createElement('button');
+      trigger.type = 'button';
+      trigger.className = 'ph-select-trigger';
+      trigger.setAttribute('aria-haspopup', 'listbox');
+      trigger.setAttribute('aria-expanded', 'false');
+      trigger.innerHTML =
+        '<span class="ph-select-label"></span>' +
+        '<svg class="ph-select-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none">' +
+        '<path d="M2.5 4.5L6 8L9.5 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"/>' +
+        '</svg>';
+
+      wrap.appendChild(trigger);
+      wrap.appendChild(select);
+      select._phTrigger = trigger;
+
+      // Keep custom label synced whenever code sets select.value = '...'
+      if (valueDesc && valueDesc.set && valueDesc.get) {
+        Object.defineProperty(select, 'value', {
+          configurable: true,
+          get() {
+            return valueDesc.get.call(this);
+          },
+          set(v) {
+            valueDesc.set.call(this, v);
+            syncTriggerLabel(this);
+          },
+        });
+      }
+
+      syncTriggerLabel(select);
+
+      trigger.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openMenu(select, trigger);
+      });
+
+      trigger.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
+          e.preventDefault();
+          openMenu(select, trigger);
+        } else if (e.key === 'Escape') {
+          closeMenu();
+        }
+      });
+
+      select.addEventListener('change', () => syncTriggerLabel(select));
+    }
+
+    function scan() {
+      document.querySelectorAll('select').forEach(enhanceSelect);
+    }
+
+    scan();
+
+    const observer = new MutationObserver(() => scan());
+    observer.observe(document.body, { childList: true, subtree: true });
+
+    document.addEventListener('click', (e) => {
+      if (activeMenu && !activeMenu.contains(e.target) && !activeTrigger?.contains(e.target)) {
+        closeMenu();
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeMenu();
+    });
+    window.addEventListener('resize', closeMenu);
+    window.addEventListener(
+      'scroll',
+      (e) => {
+        if (activeMenu && (e.target === activeMenu || activeMenu.contains(e.target))) return;
+        closeMenu();
+      },
+      true
+    );
+  }
+
   async function init() {
     bindEvents();
+    initCustomSelects();
     const auth = await api('/api/auth/status');
     state.authRequired = auth.authRequired;
     state.authenticated = auth.authenticated;

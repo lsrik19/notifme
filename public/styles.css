@@ -970,3 +970,115 @@ th {
 .toast.error {
   border-left-color: var(--ph-orange);
 }
+
+/* Custom PostHog-Themed Dropdowns */
+.ph-select-native {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+.ph-select {
+  position: relative;
+  width: 100%;
+}
+
+.ph-select-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 2px 0 var(--lip);
+  padding: 7px 10px;
+  font-size: 13px;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.ph-select-trigger:hover {
+  border-color: var(--border-strong);
+}
+
+.ph-select-trigger.open,
+.ph-select-trigger:focus-visible {
+  outline: none;
+  border-color: var(--ph-blue);
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.ph-select-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ph-select-chevron {
+  flex-shrink: 0;
+  color: var(--muted);
+  transition: transform 0.14s ease;
+}
+
+.ph-select-trigger.open .ph-select-chevron {
+  transform: rotate(180deg);
+  color: var(--ph-yellow);
+}
+
+.ph-select-menu {
+  position: fixed;
+  z-index: 200;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  box-shadow: var(--modal-shadow);
+  padding: 4px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.ph-select-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  padding: 7px 10px;
+  font-size: 13px;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ph-select-option:hover,
+.ph-select-option.focused {
+  background: var(--surface-2);
+  border-color: var(--border-soft);
+}
+
+.ph-select-option.selected {
+  background: var(--cand-active-bg);
+  color: var(--cand-active-fg);
+  border-color: var(--ph-yellow-border);
+  font-weight: 600;
+}
+
+.ph-select-check {
+  font-family: var(--mono);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
