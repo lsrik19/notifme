@@ -444,6 +444,7 @@
     $('m-message-template').value = monitor?.messageTemplate || '';
     $('m-case-sensitive').checked = Boolean(monitor?.caseSensitive);
     $('m-notify-recovery').checked = Boolean(monitor?.notifyOnRecovery);
+    $('m-allow-http-error').checked = Boolean(monitor?.allowHttpError);
     $('m-enabled').checked = monitor ? monitor.enabled : true;
 
     renderMonitorChannelCheckboxes(monitor?.channelIds || []);
@@ -503,6 +504,7 @@
           caseSensitive: $('m-case-sensitive').checked,
           extraRules: readExtraRulesFromDom(),
           rulesLogic: $('m-rules-logic').value,
+          allowHttpError: $('m-allow-http-error').checked,
           includePreview,
         }),
       });
@@ -935,6 +937,7 @@
         intervalSeconds: Number($('m-interval').value || 300),
         cooldownMinutes: Number($('m-cooldown').value || 60),
         notifyOnRecovery: $('m-notify-recovery').checked,
+        allowHttpError: $('m-allow-http-error').checked,
         channelIds,
         messageTemplate: $('m-message-template').value.trim() || null,
         enabled: $('m-enabled').checked,

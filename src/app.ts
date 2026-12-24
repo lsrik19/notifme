@@ -7,7 +7,7 @@ import { z } from 'zod';
 import type { AppConfig } from './config.js';
 import type { NotifMeDB } from './db.js';
 import { eventBus } from './events.js';
-import { inspectUrl } from './inspector.js';
+import { inspectUrl, validateMonitorRulesInput } from './inspector.js';
 import type { NotifierService } from './notifier.js';
 import type { MonitorScheduler } from './scheduler.js';
 import { safeCompare, signAuthToken, verifyAuthToken } from './security.js';
@@ -80,6 +80,7 @@ const monitorSchema = z.object({
   cooldownMinutes: z.number().int().min(0).max(10080).optional().default(60),
   intervalSeconds: z.number().int().min(10).max(86400).optional().default(300),
   notifyOnRecovery: z.boolean().optional().default(false),
+  allowHttpError: z.boolean().optional().default(false),
   enabled: z.boolean().optional().default(true),
   channelIds: z.array(z.string()).optional().default([]),
   messageTemplate: z.string().nullable().optional().default(null),
@@ -108,6 +109,7 @@ const inspectSchema = z.object({
   caseSensitive: z.boolean().optional().default(false),
   extraRules: z.array(monitorRuleSchema).max(20).optional().default([]),
   rulesLogic: z.enum(['AND', 'OR']).optional().default('AND'),
+  allowHttpError: z.boolean().optional().default(false),
   includePreview: z.boolean().optional().default(false),
 });
 
@@ -238,6 +240,11 @@ export function createApp(deps: AppDependencies): Hono {
     if (!parsed.success) {
       return c.json({ error: 'Invalid monitor payload', details: parsed.error.flatten() }, 400);
     }
+    try {
+      validateMonitorRulesInput(parsed.data);
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 400);
+    }
     const monitor = db.createMonitor(parsed.data);
     eventBus.publish('monitor_changed', { action: 'created', monitorId: monitor.id });
     return c.json({ monitor }, 201);
@@ -245,10 +252,28 @@ export function createApp(deps: AppDependencies): Hono {
 
   app.patch('/api/monitors/:id', async (c) => {
     const id = c.req.param('id');
+    const existing = db.getMonitor(id);
+    if (!existing) return c.json({ error: 'Monitor not found' }, 404);
     const raw = await c.req.json().catch(() => null);
     const parsed = monitorSchema.partial().safeParse(raw);
     if (!parsed.success) {
       return c.json({ error: 'Invalid update payload', details: parsed.error.flatten() }, 400);
+    }
+    const mergedForValidation = {
+      extractMode: parsed.data.extractMode ?? existing.extractMode,
+      selector: parsed.data.selector ?? existing.selector,
+      attrName: parsed.data.attrName !== undefined ? parsed.data.attrName : existing.attrName,
+      regexPattern:
+        parsed.data.regexPattern !== undefined ? parsed.data.regexPattern : existing.regexPattern,
+      conditionOp: parsed.data.conditionOp ?? existing.conditionOp,
+      conditionValue: parsed.data.conditionValue ?? existing.conditionValue,
+      caseSensitive: parsed.data.caseSensitive ?? existing.caseSensitive,
+      extraRules: parsed.data.extraRules ?? existing.extraRules,
+    };
+    try {
+      validateMonitorRulesInput(mergedForValidation);
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 400);
     }
     const monitor = db.updateMonitor(id, parsed.data);
     if (!monitor) return c.json({ error: 'Monitor not found' }, 404);
@@ -310,6 +335,7 @@ export function createApp(deps: AppDependencies): Hono {
       cooldownMinutes: existing.cooldownMinutes,
       intervalSeconds: existing.intervalSeconds,
       notifyOnRecovery: existing.notifyOnRecovery,
+      allowHttpError: existing.allowHttpError,
       enabled: false,
       channelIds: existing.channelIds,
       messageTemplate: existing.messageTemplate,
@@ -319,12 +345,8 @@ export function createApp(deps: AppDependencies): Hono {
   });
 
   app.post('/api/monitors/check-all', async (c) => {
-    const enabled = db.listMonitors().filter((m) => m.enabled);
-    const results = await Promise.allSettled(
-      enabled.map((m) => scheduler.runMonitorCheck(m.id))
-    );
-    const checked = results.filter((r) => r.status === 'fulfilled').length;
-    return c.json({ ok: true, checked, total: enabled.length });
+    const result = await scheduler.checkAllEnabled();
+    return c.json({ ok: true, ...result });
   });
 
   // Export & Import configuration (channels + monitors)
@@ -367,6 +389,11 @@ export function createApp(deps: AppDependencies): Hono {
     for (const mon of rawMonitors) {
       const parsed = monitorSchema.safeParse(mon);
       if (!parsed.success) continue;
+      try {
+        validateMonitorRulesInput(parsed.data);
+      } catch {
+        continue;
+      }
       const mappedChannels = parsed.data.channelIds
         .map((oldId) => channelIdMap.get(oldId) ?? (db.getChannel(oldId) ? oldId : null))
         .filter((v): v is string => Boolean(v));

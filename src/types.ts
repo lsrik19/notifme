@@ -74,6 +74,7 @@ export interface Monitor {
   cooldownMinutes: number;
   intervalSeconds: number;
   notifyOnRecovery: boolean;
+  allowHttpError: boolean;
   enabled: boolean;
   channelIds: string[];
   messageTemplate: string | null;
@@ -112,6 +113,7 @@ export interface MonitorInput {
   cooldownMinutes?: number;
   intervalSeconds?: number;
   notifyOnRecovery?: boolean;
+  allowHttpError?: boolean;
   enabled?: boolean;
   channelIds?: string[];
   messageTemplate?: string | null;

@@ -2,7 +2,7 @@ import { shouldTriggerNotification } from './condition.js';
 import type { AppConfig } from './config.js';
 import type { NotifMeDB } from './db.js';
 import { eventBus } from './events.js';
-import { evaluateMonitorRules, fetchPage, type FetchedPage } from './inspector.js';
+import { evaluateMonitorRules, fetchPage, HttpStatusError, type FetchedPage } from './inspector.js';
 import type { NotifierService } from './notifier.js';
 import type { Monitor, MonitorRule } from './types.js';
 
@@ -56,14 +56,33 @@ export class MonitorScheduler {
 
       if (due.length === 0) return 0;
 
-      // Share identical page fetches within the same tick to reduce duplicate traffic
+      // Share identical page fetches within the same tick and drain via bounded worker pool
       const fetchCache = new Map<string, Promise<FetchedPage>>();
-      const batch = due.slice(0, this.config.maxConcurrentChecks);
-      await Promise.allSettled(batch.map((m) => this.runMonitorCheck(m.id, false, fetchCache)));
-      return batch.length;
+      await runWithConcurrency(due, this.config.maxConcurrentChecks, (m) =>
+        this.runMonitorCheck(m.id, false, fetchCache)
+      );
+      return due.length;
     } finally {
       this.ticking = false;
     }
+  }
+
+  /** Runs all enabled monitors using the scheduler's concurrency limit and shared fetch cache. */
+  async checkAllEnabled(): Promise<{ checked: number; skipped: number; total: number }> {
+    const enabled = this.db.listMonitors().filter((m) => m.enabled);
+    const runnable = enabled.filter((m) => !this.inFlight.has(m.id));
+    const skipped = enabled.length - runnable.length;
+
+    if (runnable.length === 0) {
+      return { checked: 0, skipped, total: enabled.length };
+    }
+
+    const fetchCache = new Map<string, Promise<FetchedPage>>();
+    const results = await runWithConcurrency(runnable, this.config.maxConcurrentChecks, (m) =>
+      this.runMonitorCheck(m.id, false, fetchCache)
+    );
+    const checked = results.filter((r) => r.status === 'fulfilled').length;
+    return { checked, skipped, total: enabled.length };
   }
 
   async runMonitorCheck(
@@ -90,6 +109,9 @@ export class MonitorScheduler {
 
     try {
       const fetched = await this.fetchWithOptionalCache(monitor, fetchCache);
+      if (!monitor.allowHttpError && fetched.statusCode >= 400) {
+        throw new HttpStatusError(fetched.statusCode);
+      }
 
       const primaryRule: MonitorRule = {
         label: monitor.extraRules.length > 0 ? 'Rule 1' : undefined,
@@ -236,6 +258,7 @@ export class MonitorScheduler {
       };
     } catch (err) {
       const errorMsg = (err as Error).message || 'Unknown check error';
+      const statusCode = err instanceof HttpStatusError ? err.statusCode : null;
       const durationMs = Date.now() - start;
 
       this.db.updateMonitorRuntimeState(monitor.id, {
@@ -247,7 +270,7 @@ export class MonitorScheduler {
         lastCheckedAt: checkedAtIso,
         nextCheckAt,
         lastError: errorMsg,
-        lastStatusCode: null,
+        lastStatusCode: statusCode,
         consecutiveErrors: (monitor.consecutiveErrors ?? 0) + 1,
       });
 
@@ -255,7 +278,7 @@ export class MonitorScheduler {
         monitorId: monitor.id,
         checkedAt: checkedAtIso,
         durationMs,
-        statusCode: null,
+        statusCode,
         extractedValue: null,
         conditionMet: false,
         notified: false,
@@ -266,6 +289,7 @@ export class MonitorScheduler {
       eventBus.publish('monitor_checked', {
         monitorId: monitor.id,
         conditionMet: false,
+        statusCode,
         error: errorMsg,
       });
 
@@ -311,4 +335,29 @@ export class MonitorScheduler {
     }
     return pending;
   }
+}
+
+async function runWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<R>
+): Promise<Array<PromiseSettledResult<R>>> {
+  const results = new Array<PromiseSettledResult<R>>(items.length);
+  let cursor = 0;
+  const workerCount = Math.max(1, Math.min(limit, items.length));
+
+  async function runWorker(): Promise<void> {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      try {
+        const value = await worker(items[idx]);
+        results[idx] = { status: 'fulfilled', value };
+      } catch (reason) {
+        results[idx] = { status: 'rejected', reason };
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  return results;
 }

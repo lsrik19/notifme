@@ -841,6 +841,108 @@ export function evaluateMonitorRules(params: {
   };
 }
 
+/** Error raised when a target returns an unexpected HTTP 4xx/5xx status code. */
+export class HttpStatusError extends Error {
+  constructor(public readonly statusCode: number) {
+    super(`HTTP ${statusCode} error`);
+    this.name = 'HttpStatusError';
+  }
+}
+
+/** Validates CSS selector, attribute, JSON path, and regex syntax for a rule before saving. */
+export function validateRuleSyntax(
+  rule: Partial<MonitorRule> & {
+    extractMode?: ExtractMode;
+    selector?: string;
+    attrName?: string | null;
+    regexPattern?: string | null;
+    conditionOp?: ConditionOperator;
+    conditionValue?: string;
+    caseSensitive?: boolean;
+  },
+  label = 'Primary rule'
+): void {
+  const mode = rule.extractMode ?? 'css_text';
+  const selector = (rule.selector ?? '').trim();
+
+  if (
+    mode === 'css_text' ||
+    mode === 'css_all_text' ||
+    mode === 'css_html' ||
+    mode === 'css_attr' ||
+    mode === 'css_count'
+  ) {
+    if (!selector) {
+      throw new Error(`${label}: CSS selector is required for ${mode}`);
+    }
+    try {
+      getCheerio().load('')(selector);
+    } catch (err) {
+      throw new Error(`${label}: Invalid CSS selector "${selector}": ${(err as Error).message}`);
+    }
+    if (mode === 'css_attr' && !(rule.attrName ?? '').trim()) {
+      throw new Error(`${label}: Attribute name is required for css_attr`);
+    }
+  } else if (mode === 'script_json') {
+    if (!selector) {
+      throw new Error(`${label}: JSON path is required for script_json`);
+    }
+    const sepIdx = selector.indexOf('::');
+    if (sepIdx >= 0) {
+      const cssPart = selector.slice(0, sepIdx).trim();
+      const jsonPart = selector.slice(sepIdx + 2).trim();
+      if (!jsonPart) {
+        throw new Error(`${label}: JSON path after "::" cannot be empty`);
+      }
+      if (cssPart) {
+        try {
+          getCheerio().load('')(cssPart);
+        } catch (err) {
+          throw new Error(`${label}: Invalid script CSS selector "${cssPart}": ${(err as Error).message}`);
+        }
+      }
+    }
+  } else if (mode === 'regex') {
+    const pattern = (rule.regexPattern ?? selector).trim();
+    if (!pattern) {
+      throw new Error(`${label}: Regex pattern is required for regex extract mode`);
+    }
+    try {
+      new RegExp(pattern, 'm');
+    } catch (err) {
+      throw new Error(`${label}: Invalid extract regex "${pattern}": ${(err as Error).message}`);
+    }
+  }
+
+  if (rule.conditionOp === 'regex') {
+    const condPattern = rule.conditionValue ?? '';
+    try {
+      new RegExp(condPattern, rule.caseSensitive ? '' : 'i');
+    } catch (err) {
+      throw new Error(`${label}: Invalid condition regex "${condPattern}": ${(err as Error).message}`);
+    }
+  }
+}
+
+/** Validates a monitor's primary rule and any extra rules before persistence. */
+export function validateMonitorRulesInput(input: {
+  extractMode?: ExtractMode;
+  selector?: string;
+  attrName?: string | null;
+  regexPattern?: string | null;
+  conditionOp?: ConditionOperator;
+  conditionValue?: string;
+  caseSensitive?: boolean;
+  extraRules?: MonitorRule[];
+}): void {
+  validateRuleSyntax(input, 'Primary rule');
+  if (Array.isArray(input.extraRules)) {
+    input.extraRules.forEach((rule, idx) => {
+      validateRuleSyntax(rule, rule.label?.trim() || `Extra rule ${idx + 1}`);
+    });
+  }
+}
+
 export async function inspectUrl(
   params: {
     url: string;
@@ -858,10 +960,13 @@ export async function inspectUrl(
     caseSensitive?: boolean;
     extraRules?: MonitorRule[];
     rulesLogic?: RulesLogic;
+    allowHttpError?: boolean;
     includePreview?: boolean;
   },
   config: AppConfig
 ): Promise<InspectResult> {
+  validateMonitorRulesInput(params);
+
   const fetched = await fetchPage(
     params.url,
     {
@@ -886,6 +991,7 @@ export async function inspectUrl(
   };
 
   const allRules = [primaryRule, ...(params.extraRules ?? [])];
+  const isHttpError = !params.allowHttpError && fetched.statusCode >= 400;
   const evaluated = evaluateMonitorRules({
     body: fetched.body,
     contentType: fetched.contentType,
@@ -909,8 +1015,16 @@ export async function inspectUrl(
     rawValue: evaluated.rawValue,
     exists: evaluated.exists,
     matchCount: evaluated.matchCount,
-    conditionMet: params.conditionOp || allRules.length > 1 ? evaluated.conditionMet : undefined,
-    conditionReason: params.conditionOp || allRules.length > 1 ? evaluated.conditionReason : undefined,
+    conditionMet: isHttpError
+      ? false
+      : params.conditionOp || allRules.length > 1
+        ? evaluated.conditionMet
+        : undefined,
+    conditionReason: isHttpError
+      ? `HTTP ${fetched.statusCode} error (monitor checks treat >=400 as errors unless allowHttpError is enabled)`
+      : params.conditionOp || allRules.length > 1
+        ? evaluated.conditionReason
+        : undefined,
     ruleResults: allRules.length > 1 ? evaluated.ruleResults : undefined,
     structuredHints,
     previewHtml,

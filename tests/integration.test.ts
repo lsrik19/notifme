@@ -311,3 +311,133 @@ test('multi-rule OR evaluation and retry on notification failure', async () => {
     webhookSite.server.close();
   }
 });
+
+test('correctness: HTTP 503 does not trigger false positive, invalid rules rejected, check-all deduplicates fetches', async () => {
+  let targetHits = 0;
+  let statusCodeToReturn = 503;
+  const targetSite = await startHttpServer((_req, res) => {
+    targetHits++;
+    res.writeHead(statusCodeToReturn, { 'Content-Type': 'text/html' });
+    res.end('<html><body><div>Service Unavailable</div></body></html>');
+  });
+
+  let webhookHits = 0;
+  const webhookSite = await startHttpServer((_req, res) => {
+    webhookHits++;
+    res.writeHead(200);
+    res.end('ok');
+  });
+
+  const config: AppConfig = {
+    port: 0,
+    host: '127.0.0.1',
+    dbPath: ':memory:',
+    adminPassword: null,
+    sessionSecret: 'test-secret',
+    allowPrivateNetworks: true,
+    checkTickMs: 60_000,
+    maxConcurrentChecks: 2,
+    requestTimeoutMs: 5000,
+    userAgent: 'NotifMe-Test/1.0',
+    browserWsEndpoint: null,
+    vapidPublicKey: null,
+    vapidPrivateKey: null,
+    vapidSubject: 'mailto:test@example.com',
+    cronSecret: null,
+  };
+
+  const db = new NotifMeDB(':memory:');
+  const notifier = new NotifierService(db, config);
+  const scheduler = new MonitorScheduler(db, notifier, config);
+  const app = createApp({ db, notifier, scheduler, config });
+
+  try {
+    const chRes = await app.request('/api/channels', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Hook', type: 'webhook', config: { url: webhookSite.url } }),
+    });
+    const { channel } = (await chRes.json()) as { channel: { id: string } };
+
+    // 1. Reject invalid CSS selector and invalid regex on save
+    const badCssRes = await app.request('/api/monitors', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Bad CSS',
+        url: targetSite.url,
+        extractMode: 'css_text',
+        selector: 'div[foo=',
+      }),
+    });
+    assert.equal(badCssRes.status, 400);
+
+    const badRegexRes = await app.request('/api/monitors', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Bad Regex',
+        url: targetSite.url,
+        extractMode: 'regex',
+        selector: '[unclosed',
+      }),
+    });
+    assert.equal(badRegexRes.status, 400);
+
+    // 2. HTTP 503 should NOT trigger not_exists false positive when allowHttpError is false
+    const monRes = await app.request('/api/monitors', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'No False Positive',
+        url: targetSite.url,
+        extractMode: 'css_text',
+        selector: '#stock-badge',
+        conditionOp: 'not_exists',
+        channelIds: [channel.id],
+      }),
+    });
+    assert.equal(monRes.status, 201);
+    const { monitor } = (await monRes.json()) as { monitor: { id: string } };
+
+    const check503 = await scheduler.runMonitorCheck(monitor.id);
+    assert.equal(check503.conditionMet, false);
+    assert.equal(check503.notified, false);
+    assert.equal(check503.error, 'HTTP 503 error');
+    assert.equal(check503.monitor.lastStatusCode, 503);
+    assert.equal(webhookHits, 0);
+
+    // 3. check-all shares a single HTTP fetch across multiple monitors on the same URL
+    statusCodeToReturn = 200;
+    targetHits = 0;
+    for (let i = 0; i < 3; i++) {
+      await app.request('/api/monitors', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: `Extra ${i}`,
+          url: targetSite.url,
+          extractMode: 'css_text',
+          selector: 'div',
+          conditionOp: 'contains',
+          conditionValue: 'Nothing',
+        }),
+      });
+    }
+
+    const checkAllRes = await app.request('/api/monitors/check-all', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(checkAllRes.status, 200);
+    const checkAllJson = (await checkAllRes.json()) as { checked: number; total: number };
+    assert.equal(checkAllJson.checked, 4);
+    assert.equal(checkAllJson.total, 4);
+    assert.equal(targetHits, 1);
+  } finally {
+    db.close();
+    targetSite.server.close();
+    webhookSite.server.close();
+  }
+});

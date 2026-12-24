@@ -129,6 +129,7 @@ export class NotifMeDB {
       ['extra_rules_json', "TEXT NOT NULL DEFAULT '[]'"],
       ['rules_logic', "TEXT NOT NULL DEFAULT 'AND'"],
       ['notify_on_recovery', 'INTEGER NOT NULL DEFAULT 0'],
+      ['allow_http_error', 'INTEGER NOT NULL DEFAULT 0'],
       ['last_rule_values_json', "TEXT NOT NULL DEFAULT '[]'"],
       ['consecutive_errors', 'INTEGER NOT NULL DEFAULT 0'],
     ]);
@@ -184,6 +185,7 @@ export class NotifMeDB {
       cooldownMinutes: Number(row.cooldown_minutes ?? 60),
       intervalSeconds: Number(row.interval_seconds ?? 300),
       notifyOnRecovery: Boolean(row.notify_on_recovery),
+      allowHttpError: Boolean(row.allow_http_error),
       enabled: Boolean(row.enabled),
       channelIds: safeParseJson<string[]>(row.channel_ids_json, []),
       messageTemplate: row.message_template != null ? String(row.message_template) : null,
@@ -242,9 +244,9 @@ export class NotifMeDB {
           id, name, url, method, headers_json, body, fetch_mode, extract_mode,
           selector, attr_name, regex_pattern, transform, condition_op, condition_value,
           case_sensitive, extra_rules_json, rules_logic, trigger_mode, cooldown_minutes,
-          interval_seconds, notify_on_recovery, enabled, channel_ids_json, message_template,
+          interval_seconds, notify_on_recovery, allow_http_error, enabled, channel_ids_json, message_template,
           next_check_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -268,6 +270,7 @@ export class NotifMeDB {
         input.cooldownMinutes ?? 60,
         Math.max(10, input.intervalSeconds ?? 300),
         input.notifyOnRecovery ? 1 : 0,
+        input.allowHttpError ? 1 : 0,
         enabled ? 1 : 0,
         JSON.stringify(input.channelIds ?? []),
         input.messageTemplate ?? null,
@@ -298,7 +301,7 @@ export class NotifMeDB {
           regex_pattern = ?, transform = ?, condition_op = ?, condition_value = ?,
           case_sensitive = ?, extra_rules_json = ?, rules_logic = ?,
           trigger_mode = ?, cooldown_minutes = ?, interval_seconds = ?,
-          notify_on_recovery = ?, enabled = ?, channel_ids_json = ?,
+          notify_on_recovery = ?, allow_http_error = ?, enabled = ?, channel_ids_json = ?,
           message_template = ?, next_check_at = ?, updated_at = ?
         WHERE id = ?`
       )
@@ -323,6 +326,7 @@ export class NotifMeDB {
         input.cooldownMinutes ?? existing.cooldownMinutes,
         intervalSeconds,
         (input.notifyOnRecovery ?? existing.notifyOnRecovery) ? 1 : 0,
+        (input.allowHttpError ?? existing.allowHttpError) ? 1 : 0,
         enabled ? 1 : 0,
         JSON.stringify(input.channelIds ?? existing.channelIds),
         input.messageTemplate !== undefined ? input.messageTemplate : existing.messageTemplate,
