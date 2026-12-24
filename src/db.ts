@@ -22,6 +22,8 @@ import type {
 /** SQLite persistence layer backed by Node's built-in `node:sqlite`. */
 export class NotifMeDB {
   private db: DatabaseSync;
+  private checkLogInsertCount = 0;
+  private notifLogInsertCount = 0;
 
   constructor(dbPath: string) {
     if (dbPath !== ':memory:') {
@@ -204,6 +206,16 @@ export class NotifMeDB {
       consecutiveErrors: Number(row.consecutive_errors ?? 0),
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
+    };
+  }
+
+  getMonitorStats(): { total: number; enabled: number } {
+    const row = this.db
+      .prepare('SELECT COUNT(*) AS total, COALESCE(SUM(enabled), 0) AS enabled FROM monitors')
+      .get() as { total: number; enabled: number };
+    return {
+      total: Number(row?.total ?? 0),
+      enabled: Number(row?.enabled ?? 0),
     };
   }
 
@@ -408,15 +420,18 @@ export class NotifMeDB {
         entry.error
       );
 
-    // Keep latest 100 logs per monitor
-    this.db
-      .prepare(
-        `DELETE FROM check_logs
-         WHERE monitor_id = ? AND id NOT IN (
-           SELECT id FROM check_logs WHERE monitor_id = ? ORDER BY id DESC LIMIT 100
-         )`
-      )
-      .run(entry.monitorId, entry.monitorId);
+    // Prune periodically (every 20 inserts) to keep log writes fast
+    this.checkLogInsertCount++;
+    if (this.checkLogInsertCount % 20 === 0) {
+      this.db
+        .prepare(
+          `DELETE FROM check_logs
+           WHERE monitor_id = ? AND id NOT IN (
+             SELECT id FROM check_logs WHERE monitor_id = ? ORDER BY id DESC LIMIT 100
+           )`
+        )
+        .run(entry.monitorId, entry.monitorId);
+    }
   }
 
   listCheckLogs(monitorId: string, limit = 50): CheckLog[] {
@@ -577,14 +592,17 @@ export class NotifMeDB {
         entry.sentAt
       );
 
-    // Keep latest 500 notification logs
-    this.db
-      .prepare(
-        `DELETE FROM notification_logs WHERE id NOT IN (
-          SELECT id FROM notification_logs ORDER BY id DESC LIMIT 500
-        )`
-      )
-      .run();
+    // Prune periodically (every 20 inserts) to keep alert logging fast
+    this.notifLogInsertCount++;
+    if (this.notifLogInsertCount % 20 === 0) {
+      this.db
+        .prepare(
+          `DELETE FROM notification_logs WHERE id NOT IN (
+            SELECT id FROM notification_logs ORDER BY id DESC LIMIT 500
+          )`
+        )
+        .run();
+    }
   }
 
   listNotificationLogs(limit = 100): NotificationLog[] {

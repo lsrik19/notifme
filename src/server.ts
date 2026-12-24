@@ -2,6 +2,7 @@ import { serve } from '@hono/node-server';
 import { createApp } from './app.js';
 import { loadConfig } from './config.js';
 import { NotifMeDB } from './db.js';
+import { closeSharedBrowser } from './inspector.js';
 import { NotifierService } from './notifier.js';
 import { MonitorScheduler } from './scheduler.js';
 
@@ -25,14 +26,19 @@ const server = serve(
   }
 );
 
-function shutdown(signal: string): void {
+let shuttingDown = false;
+async function shutdown(signal: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.log(`\nReceived ${signal}, shutting down gracefully...`);
   scheduler.stop();
+  await scheduler.drain(8000);
+  await closeSharedBrowser();
   server.close(() => {
     db.close();
     process.exit(0);
   });
 }
 
-process.on('SIGINT', () => shutdown('SIGINT'));
-process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT'));
+process.on('SIGTERM', () => void shutdown('SIGTERM'));

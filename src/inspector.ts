@@ -149,36 +149,67 @@ async function readBodyWithLimit(response: Response, maxBytes: number): Promise<
   return new TextDecoder('utf-8', { fatal: false }).decode(combined);
 }
 
-async function fetchWithBrowser(
-  rawUrl: string,
-  options: FetchPageOptions,
-  config: AppConfig,
-  startTime: number
-): Promise<FetchedPage> {
-  const validated = await validateOutboundUrl(rawUrl, config.allowPrivateNetworks);
+type PlaywrightModule = {
+  chromium: {
+    launch: (opts: Record<string, unknown>) => Promise<BrowserLike>;
+    connect?: (endpoint: string) => Promise<BrowserLike>;
+  };
+};
+type BrowserLike = {
+  isConnected?: () => boolean;
+  newContext: (opts?: Record<string, unknown>) => Promise<ContextLike>;
+  close: () => Promise<void>;
+};
+type ContextLike = {
+  newPage: () => Promise<PageLike>;
+  close: () => Promise<void>;
+};
+type PageLike = {
+  route?: (
+    url: string | RegExp | ((url: URL) => boolean),
+    handler: (route: {
+      request: () => { isNavigationRequest: () => boolean; method: () => string };
+      continue: (overrides?: Record<string, unknown>) => Promise<void>;
+    }) => Promise<void> | void
+  ) => Promise<void>;
+  goto: (
+    url: string,
+    opts?: Record<string, unknown>
+  ) => Promise<{ status: () => number; headers: () => Record<string, string> } | null>;
+  waitForTimeout: (ms: number) => Promise<void>;
+  content: () => Promise<string>;
+  url: () => string;
+};
 
-  // Dynamically load playwright/playwright-core if installed, or connect via BROWSER_WS_ENDPOINT
-  type PlaywrightModule = {
-    chromium: {
-      launch: (opts: Record<string, unknown>) => Promise<BrowserLike>;
-      connectOverCDP?: (endpoint: string) => Promise<BrowserLike>;
-      connect?: (endpoint: string) => Promise<BrowserLike>;
-    };
-  };
-  type BrowserLike = {
-    newContext: (opts?: Record<string, unknown>) => Promise<ContextLike>;
-    close: () => Promise<void>;
-  };
-  type ContextLike = {
-    newPage: () => Promise<PageLike>;
-    close: () => Promise<void>;
-  };
-  type PageLike = {
-    goto: (url: string, opts?: Record<string, unknown>) => Promise<{ status: () => number; headers: () => Record<string, string> } | null>;
-    waitForTimeout: (ms: number) => Promise<void>;
-    content: () => Promise<string>;
-    url: () => string;
-  };
+let sharedBrowser: BrowserLike | null = null;
+let sharedBrowserTimer: NodeJS.Timeout | null = null;
+let browserQueue: Promise<unknown> = Promise.resolve();
+
+/** Closes the shared headless Chromium browser instance if open. */
+export async function closeSharedBrowser(): Promise<void> {
+  if (sharedBrowserTimer) {
+    clearTimeout(sharedBrowserTimer);
+    sharedBrowserTimer = null;
+  }
+  if (sharedBrowser) {
+    const b = sharedBrowser;
+    sharedBrowser = null;
+    await b.close().catch(() => {});
+  }
+}
+
+function scheduleBrowserIdleClose(): void {
+  if (sharedBrowserTimer) clearTimeout(sharedBrowserTimer);
+  sharedBrowserTimer = setTimeout(() => {
+    void closeSharedBrowser();
+  }, 60_000);
+  sharedBrowserTimer.unref();
+}
+
+async function getSharedBrowser(config: AppConfig): Promise<BrowserLike> {
+  if (sharedBrowser && (sharedBrowser.isConnected ? sharedBrowser.isConnected() : true)) {
+    return sharedBrowser;
+  }
 
   let pw: PlaywrightModule | null = null;
   for (const pkg of ['playwright', 'playwright-core']) {
@@ -196,46 +227,80 @@ async function fetchWithBrowser(
     );
   }
 
-  let browser: BrowserLike | null = null;
-  try {
-    if (config.browserWsEndpoint && pw.chromium.connect) {
-      browser = await pw.chromium.connect(config.browserWsEndpoint);
-    } else {
-      browser = await pw.chromium.launch({
-        headless: true,
-        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
-      });
-    }
+  sharedBrowser =
+    config.browserWsEndpoint && pw.chromium.connect
+      ? await pw.chromium.connect(config.browserWsEndpoint)
+      : await pw.chromium.launch({
+          headless: true,
+          args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+        });
 
+  return sharedBrowser;
+}
+
+async function fetchWithBrowser(
+  rawUrl: string,
+  options: FetchPageOptions,
+  config: AppConfig,
+  startTime: number
+): Promise<FetchedPage> {
+  const validated = await validateOutboundUrl(rawUrl, config.allowPrivateNetworks);
+
+  // Serialize headless browser checks to prevent simultaneous Chromium memory spikes
+  const run = browserQueue.then(async () => {
+    const browser = await getSharedBrowser(config);
     const context = await browser.newContext({
       userAgent: config.userAgent,
       extraHTTPHeaders: options.headers,
     });
-    const page = await context.newPage();
-    const res = await page.goto(validated.toString(), {
-      waitUntil: 'domcontentloaded',
-      timeout: config.requestTimeoutMs,
-    });
-    await page.waitForTimeout(Math.min(5000, options.waitMs ?? 1500));
+    try {
+      const page = await context.newPage();
 
-    const body = await page.content();
-    const statusCode = res?.status() ?? 200;
-    const headers = res?.headers() ?? {};
+      if (options.method === 'POST' && page.route) {
+        let handled = false;
+        await page.route('**/*', async (route) => {
+          const req = route.request();
+          if (!handled && req.isNavigationRequest()) {
+            handled = true;
+            await route.continue({
+              method: 'POST',
+              postData: options.body ?? undefined,
+            });
+            return;
+          }
+          await route.continue();
+        });
+      }
 
-    await context.close();
+      const res = await page.goto(validated.toString(), {
+        waitUntil: 'domcontentloaded',
+        timeout: config.requestTimeoutMs,
+      });
+      await page.waitForTimeout(Math.min(5000, options.waitMs ?? 1500));
 
-    return {
-      finalUrl: page.url() || validated.toString(),
-      statusCode,
-      contentType: headers['content-type'] || 'text/html',
-      body,
-      durationMs: Date.now() - startTime,
-    };
-  } finally {
-    if (browser) {
-      await browser.close().catch(() => {});
+      const body = await page.content();
+      if (Buffer.byteLength(body, 'utf8') > 5 * 1024 * 1024) {
+        throw new Error('Response body exceeded 5MB limit');
+      }
+
+      const statusCode = res?.status() ?? 200;
+      const headers = res?.headers() ?? {};
+
+      return {
+        finalUrl: page.url() || validated.toString(),
+        statusCode,
+        contentType: headers['content-type'] || 'text/html',
+        body,
+        durationMs: Date.now() - startTime,
+      };
+    } finally {
+      await context.close().catch(() => {});
+      scheduleBrowserIdleClose();
     }
-  }
+  });
+
+  browserQueue = run.catch(() => {});
+  return run;
 }
 
 /** Extracts a target value from HTML, JSON, or plain text using the configured extract mode. */

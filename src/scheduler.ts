@@ -16,11 +16,21 @@ export interface RunCheckResult {
   durationMs: number;
 }
 
+/** Computes exponential backoff delay (capped at 1h or base interval if longer). */
+export function computeBackoffSeconds(baseIntervalSeconds: number, consecutiveErrors: number): number {
+  if (consecutiveErrors <= 0) return baseIntervalSeconds;
+  const maxBackoff = Math.max(baseIntervalSeconds, 3600);
+  const multiplier = Math.pow(2, Math.min(consecutiveErrors - 1, 6));
+  return Math.min(maxBackoff, baseIntervalSeconds * multiplier);
+}
+
 /** Periodically polls due monitors with bounded concurrency and records check/alert logs. */
 export class MonitorScheduler {
   private timer: NodeJS.Timeout | null = null;
+  private bootTimer: NodeJS.Timeout | null = null;
   private inFlight = new Set<string>();
   private ticking = false;
+  private stopping = false;
 
   constructor(
     private db: NotifMeDB,
@@ -29,24 +39,39 @@ export class MonitorScheduler {
   ) {}
 
   start(): void {
+    this.stopping = false;
     if (this.timer) return;
     this.timer = setInterval(() => {
       void this.tick();
     }, this.config.checkTickMs);
-    setTimeout(() => {
+    this.bootTimer = setTimeout(() => {
+      this.bootTimer = null;
       void this.tick();
     }, 1500);
   }
 
   stop(): void {
+    this.stopping = true;
+    if (this.bootTimer) {
+      clearTimeout(this.bootTimer);
+      this.bootTimer = null;
+    }
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
     }
   }
 
+  /** Waits for any currently running monitor checks to complete before shutdown. */
+  async drain(timeoutMs = 8000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (this.inFlight.size > 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+
   async tick(): Promise<number> {
-    if (this.ticking) return 0;
+    if (this.stopping || this.ticking) return 0;
     this.ticking = true;
     try {
       const nowIso = new Date().toISOString();
@@ -260,6 +285,11 @@ export class MonitorScheduler {
       const errorMsg = (err as Error).message || 'Unknown check error';
       const statusCode = err instanceof HttpStatusError ? err.statusCode : null;
       const durationMs = Date.now() - start;
+      const nextConsecutiveErrors = (monitor.consecutiveErrors ?? 0) + 1;
+      const backoffSeconds = computeBackoffSeconds(monitor.intervalSeconds, nextConsecutiveErrors);
+      const retryNextCheckAt = monitor.enabled
+        ? new Date(checkedAt.getTime() + backoffSeconds * 1000).toISOString()
+        : null;
 
       this.db.updateMonitorRuntimeState(monitor.id, {
         lastValue: monitor.lastValue,
@@ -268,10 +298,10 @@ export class MonitorScheduler {
         lastConditionMet: monitor.lastConditionMet,
         lastNotifiedAt: monitor.lastNotifiedAt,
         lastCheckedAt: checkedAtIso,
-        nextCheckAt,
+        nextCheckAt: retryNextCheckAt,
         lastError: errorMsg,
         lastStatusCode: statusCode,
-        consecutiveErrors: (monitor.consecutiveErrors ?? 0) + 1,
+        consecutiveErrors: nextConsecutiveErrors,
       });
 
       this.db.addCheckLog({

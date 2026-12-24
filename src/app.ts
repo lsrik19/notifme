@@ -1,4 +1,5 @@
-import fs from 'node:fs';
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
@@ -145,12 +146,12 @@ export function createApp(deps: AppDependencies): Hono {
 
   // Public health endpoint for Render / AWS ALB / Uptime checks
   app.get('/api/health', (c) => {
-    const monitors = db.listMonitors();
+    const stats = db.getMonitorStats();
     return c.json({
       status: 'ok',
       uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
-      monitorCount: monitors.length,
-      enabledMonitors: monitors.filter((m) => m.enabled).length,
+      monitorCount: stats.total,
+      enabledMonitors: stats.enabled,
       authRequired: Boolean(config.adminPassword),
     });
   });
@@ -552,38 +553,65 @@ export function createApp(deps: AppDependencies): Hono {
     });
   });
 
-  // Static frontend assets from public/
-  app.get('*', (c) => {
+  // Async static frontend assets from public/ with in-memory mtime cache + ETag
+  const staticCache = new Map<string, { body: Buffer; mtimeMs: number; etag: string; mime: string }>();
+  const mimeTypes: Record<string, string> = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'application/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.png': 'image/png',
+    '.ico': 'image/x-icon',
+  };
+
+  app.get('*', async (c) => {
     const reqPath = c.req.path === '/' ? '/index.html' : c.req.path;
     const safeRel = path.normalize(reqPath).replace(/^(\.\.(\/|\\|$))+/, '');
     let filePath = path.join(publicDir, safeRel);
+    let stat = filePath.startsWith(publicDir)
+      ? await fs.stat(filePath).catch(() => null)
+      : null;
 
-    if (!filePath.startsWith(publicDir) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    if (!stat || stat.isDirectory()) {
       filePath = path.join(publicDir, 'index.html');
+      stat = await fs.stat(filePath).catch(() => null);
     }
 
-    if (!fs.existsSync(filePath)) {
+    if (!stat) {
       return c.text('NotifMe UI not found', 404);
     }
 
-    const content = fs.readFileSync(filePath);
-    const ext = path.extname(filePath).toLowerCase();
-    const mimeTypes: Record<string, string> = {
-      '.html': 'text/html; charset=utf-8',
-      '.js': 'application/javascript; charset=utf-8',
-      '.css': 'text/css; charset=utf-8',
-      '.json': 'application/json; charset=utf-8',
-      '.svg': 'image/svg+xml',
-      '.png': 'image/png',
-      '.ico': 'image/x-icon',
-    };
+    let cached = staticCache.get(filePath);
+    if (!cached || cached.mtimeMs !== stat.mtimeMs) {
+      const body = await fs.readFile(filePath);
+      const etag = `"${crypto.createHash('sha1').update(body).digest('hex').slice(0, 16)}"`;
+      const ext = path.extname(filePath).toLowerCase();
+      cached = {
+        body,
+        mtimeMs: stat.mtimeMs,
+        etag,
+        mime: mimeTypes[ext] || 'application/octet-stream',
+      };
+      staticCache.set(filePath, cached);
+    }
 
-    c.header('Content-Type', mimeTypes[ext] || 'application/octet-stream');
-    if (path.basename(filePath) === 'sw.js') {
+    const baseName = path.basename(filePath);
+    c.header('Content-Type', cached.mime);
+    c.header('ETag', cached.etag);
+    if (baseName === 'sw.js') {
       c.header('Service-Worker-Allowed', '/');
       c.header('Cache-Control', 'no-cache');
+    } else if (baseName === 'index.html') {
+      c.header('Cache-Control', 'no-cache');
+    } else {
+      c.header('Cache-Control', 'public, max-age=3600');
     }
-    return c.body(content);
+
+    if (c.req.header('if-none-match') === cached.etag) {
+      return c.body(null, 304);
+    }
+    return c.body(new Uint8Array(cached.body));
   });
 
   return app;

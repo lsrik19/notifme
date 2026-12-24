@@ -6,7 +6,7 @@ import { createApp } from '../src/app.js';
 import type { AppConfig } from '../src/config.js';
 import { NotifMeDB } from '../src/db.js';
 import { NotifierService } from '../src/notifier.js';
-import { MonitorScheduler } from '../src/scheduler.js';
+import { computeBackoffSeconds, MonitorScheduler } from '../src/scheduler.js';
 
 function startHttpServer(
   handler: (req: http.IncomingMessage, res: http.ServerResponse) => void
@@ -439,5 +439,101 @@ test('correctness: HTTP 503 does not trigger false positive, invalid rules rejec
     db.close();
     targetSite.server.close();
     webhookSite.server.close();
+  }
+});
+
+test('scheduler: exponential backoff, full tick pool drain, and ETag static caching', async () => {
+  assert.equal(computeBackoffSeconds(60, 0), 60);
+  assert.equal(computeBackoffSeconds(60, 1), 60);
+  assert.equal(computeBackoffSeconds(60, 2), 120);
+  assert.equal(computeBackoffSeconds(60, 3), 240);
+  assert.equal(computeBackoffSeconds(60, 10), 3600);
+  assert.equal(computeBackoffSeconds(7200, 3), 7200);
+
+  let slowRelease: (() => void) | null = null;
+  const targetSite = await startHttpServer((req, res) => {
+    if (req.url === '/slow') {
+      new Promise<void>((resolve) => {
+        slowRelease = resolve;
+      }).then(() => {
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end('<div id="v">ok</div>');
+      });
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.end('<div id="v">ok</div>');
+  });
+
+  const config: AppConfig = {
+    port: 0,
+    host: '127.0.0.1',
+    dbPath: ':memory:',
+    adminPassword: null,
+    sessionSecret: 'test-secret',
+    allowPrivateNetworks: true,
+    checkTickMs: 60_000,
+    maxConcurrentChecks: 2,
+    requestTimeoutMs: 5000,
+    userAgent: 'NotifMe-Test/1.0',
+    browserWsEndpoint: null,
+    vapidPublicKey: null,
+    vapidPrivateKey: null,
+    vapidSubject: 'mailto:test@example.com',
+    cronSecret: null,
+  };
+
+  const db = new NotifMeDB(':memory:');
+  const notifier = new NotifierService(db, config);
+  const scheduler = new MonitorScheduler(db, notifier, config);
+  const app = createApp({ db, notifier, scheduler, config });
+
+  try {
+    // 5 due monitors with maxConcurrentChecks = 2 should all drain in a single tick()
+    for (let i = 0; i < 5; i++) {
+      db.createMonitor({
+        name: `M${i}`,
+        url: `${targetSite.url}/item-${i}`,
+        extractMode: 'css_text',
+        selector: '#v',
+        conditionOp: 'equals',
+        conditionValue: 'ok',
+      });
+    }
+    const checked = await scheduler.tick();
+    assert.equal(checked, 5);
+
+    // Static asset ETag -> 304 Not Modified
+    const first = await app.request('/styles.css');
+    assert.equal(first.status, 200);
+    const etag = first.headers.get('etag');
+    assert.ok(etag);
+    const second = await app.request('/styles.css', {
+      headers: { 'If-None-Match': etag },
+    });
+    assert.equal(second.status, 304);
+
+    // drain() waits for slow in-flight check
+    const slowMon = db.createMonitor({
+      name: 'Slow',
+      url: `${targetSite.url}/slow`,
+      extractMode: 'css_text',
+      selector: '#v',
+      conditionOp: 'equals',
+      conditionValue: 'ok',
+    });
+    const inFlightPromise = scheduler.runMonitorCheck(slowMon.id);
+    let drained = false;
+    const drainPromise = scheduler.drain(2000).then(() => {
+      drained = true;
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(drained, false);
+    slowRelease!();
+    await Promise.all([inFlightPromise, drainPromise]);
+    assert.equal(drained, true);
+  } finally {
+    db.close();
+    targetSite.server.close();
   }
 });
