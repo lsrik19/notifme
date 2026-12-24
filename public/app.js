@@ -12,6 +12,7 @@
   };
 
   const $ = (id) => document.getElementById(id);
+  let refreshCustomSelects = () => {};
 
   function toast(msg, type = 'success') {
     const el = document.createElement('div');
@@ -397,6 +398,7 @@
     `
       )
       .join('');
+    refreshCustomSelects();
   }
 
   function readExtraRulesFromDom() {
@@ -1117,7 +1119,11 @@
       const trigger = select._phTrigger;
       if (!trigger) return;
       const opt = select.options[select.selectedIndex] || select.options[0];
-      trigger.querySelector('.ph-select-label').textContent = opt ? opt.textContent : '';
+      const nextText = opt ? opt.textContent : '';
+      const labelEl = trigger.querySelector('.ph-select-label');
+      if (labelEl && labelEl.textContent !== nextText) {
+        labelEl.textContent = nextText;
+      }
     }
 
     function openMenu(select, trigger) {
@@ -1250,10 +1256,8 @@
       document.querySelectorAll('select').forEach(enhanceSelect);
     }
 
+    refreshCustomSelects = scan;
     scan();
-
-    const observer = new MutationObserver(() => scan());
-    observer.observe(document.body, { childList: true, subtree: true });
 
     document.addEventListener('click', (e) => {
       if (activeMenu && !activeMenu.contains(e.target) && !activeTrigger?.contains(e.target)) {
@@ -1261,13 +1265,16 @@
       }
     });
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') closeMenu();
+      if (activeMenu && e.key === 'Escape') closeMenu();
     });
-    window.addEventListener('resize', closeMenu);
+    window.addEventListener('resize', () => {
+      if (activeMenu) closeMenu();
+    });
     window.addEventListener(
       'scroll',
       (e) => {
-        if (activeMenu && (e.target === activeMenu || activeMenu.contains(e.target))) return;
+        if (!activeMenu) return;
+        if (e.target === activeMenu || activeMenu.contains(e.target)) return;
         closeMenu();
       },
       true
