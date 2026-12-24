@@ -40,6 +40,7 @@
   --modal-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.65);
   --toast-bg: #252622;
   --toast-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --logo-filter: drop-shadow(0 0 1px rgba(238, 239, 233, 0.35));
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
@@ -85,6 +86,7 @@
   --modal-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.28);
   --toast-bg: #fdfdf9;
   --toast-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+  --logo-filter: none;
 }
 
 * {
@@ -150,9 +152,8 @@ code {
 .auth-logo {
   width: 52px;
   height: 52px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
   display: block;
+  filter: var(--logo-filter);
 }
 
 .brand-title {
@@ -194,9 +195,8 @@ code {
 .topbar-logo {
   width: 32px;
   height: 32px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
   display: block;
+  filter: var(--logo-filter);
 }
 
 .topbar-actions {
