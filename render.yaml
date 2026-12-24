@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: notifme
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/health
+    disk:
+      name: notifme-data
+      mountPath: /app/data
+      sizeGB: 1
+    envVars:
+      - key: ADMIN_PASSWORD
+        generateValue: true
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: DATA_DIR
+        value: /app/data

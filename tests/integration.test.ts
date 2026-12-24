@@ -1,0 +1,190 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import http from 'node:http';
+import test from 'node:test';
+import { createApp } from '../src/app.js';
+import type { AppConfig } from '../src/config.js';
+import { NotifMeDB } from '../src/db.js';
+import { NotifierService } from '../src/notifier.js';
+import { MonitorScheduler } from '../src/scheduler.js';
+
+function startHttpServer(
+  handler: (req: http.IncomingMessage, res: http.ServerResponse) => void
+): Promise<{ server: http.Server; url: string }> {
+  return new Promise((resolve) => {
+    const server = http.createServer(handler);
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address() as { port: number };
+      resolve({ server, url: `http://127.0.0.1:${addr.port}` });
+    });
+  });
+}
+
+test('end-to-end: auth, page inspect, condition transition, and signed webhook delivery', async () => {
+  let stockText = 'Out of Stock';
+  const targetSite = await startHttpServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.end(`<html><body><div id="stock">${stockText}</div></body></html>`);
+  });
+
+  const receivedWebhooks: Array<{ headers: http.IncomingHttpHeaders; body: string }> = [];
+  const webhookSite = await startHttpServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      receivedWebhooks.push({
+        headers: req.headers,
+        body: Buffer.concat(chunks).toString('utf8'),
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{"ok":true}');
+    });
+  });
+
+  const config: AppConfig = {
+    port: 0,
+    host: '127.0.0.1',
+    dbPath: ':memory:',
+    adminPassword: 'super-secret-password',
+    sessionSecret: 'test-session-secret',
+    allowPrivateNetworks: true,
+    checkTickMs: 60_000,
+    maxConcurrentChecks: 2,
+    requestTimeoutMs: 5000,
+    userAgent: 'NotifMe-Test/1.0',
+    browserWsEndpoint: null,
+    vapidPublicKey: null,
+    vapidPrivateKey: null,
+    vapidSubject: 'mailto:test@example.com',
+    cronSecret: null,
+  };
+
+  const db = new NotifMeDB(':memory:');
+  const notifier = new NotifierService(db, config);
+  const scheduler = new MonitorScheduler(db, notifier, config);
+  const app = createApp({ db, notifier, scheduler, config });
+
+  try {
+    // 1. Unauthenticated access to /api/monitors should return 401
+    const unauthRes = await app.request('/api/monitors');
+    assert.equal(unauthRes.status, 401);
+
+    // 2. Login should issue session cookie
+    const loginRes = await app.request('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'super-secret-password' }),
+    });
+    assert.equal(loginRes.status, 200);
+    const setCookieHeader = loginRes.headers.get('set-cookie') || '';
+    const cookiePair = setCookieHeader.split(';')[0];
+    assert.ok(cookiePair.startsWith('notifme_session='));
+
+    const authHeaders = {
+      'Content-Type': 'application/json',
+      Cookie: cookiePair,
+    };
+
+    // 3. Inspect target site with preview
+    const inspectRes = await app.request('/api/inspect', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        url: targetSite.url,
+        extractMode: 'css_text',
+        selector: '#stock',
+        conditionOp: 'contains',
+        conditionValue: 'In Stock',
+        includePreview: true,
+      }),
+    });
+    assert.equal(inspectRes.status, 200);
+    const inspectJson = (await inspectRes.json()) as {
+      extractedValue: string;
+      conditionMet: boolean;
+      previewHtml: string;
+    };
+    assert.equal(inspectJson.extractedValue, 'Out of Stock');
+    assert.equal(inspectJson.conditionMet, false);
+    assert.ok(inspectJson.previewHtml.includes('notifme-element-selected'));
+
+    // 4. Create webhook channel with HMAC secret
+    const chRes = await app.request('/api/channels', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        name: 'Test Webhook',
+        type: 'webhook',
+        config: { url: webhookSite.url, secret: 'hook-secret' },
+      }),
+    });
+    assert.equal(chRes.status, 201);
+    const { channel } = (await chRes.json()) as { channel: { id: string } };
+
+    // 5. Create monitor
+    const monRes = await app.request('/api/monitors', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        name: 'Stock Watch',
+        url: targetSite.url,
+        extractMode: 'css_text',
+        selector: '#stock',
+        conditionOp: 'contains',
+        conditionValue: 'In Stock',
+        triggerMode: 'on_transition',
+        channelIds: [channel.id],
+      }),
+    });
+    assert.equal(monRes.status, 201);
+    const { monitor } = (await monRes.json()) as { monitor: { id: string } };
+
+    // 6. First check: condition is FALSE -> no notification
+    const check1 = await app.request(`/api/monitors/${monitor.id}/check`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: '{}',
+    });
+    assert.equal(check1.status, 200);
+    const check1Json = (await check1.json()) as { conditionMet: boolean; notified: boolean };
+    assert.equal(check1Json.conditionMet, false);
+    assert.equal(check1Json.notified, false);
+    assert.equal(receivedWebhooks.length, 0);
+
+    // 7. Flip target page to In Stock -> second check triggers webhook
+    stockText = 'In Stock Now!';
+    const check2 = await app.request(`/api/monitors/${monitor.id}/check`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: '{}',
+    });
+    assert.equal(check2.status, 200);
+    const check2Json = (await check2.json()) as {
+      conditionMet: boolean;
+      notified: boolean;
+      extractedValue: string;
+    };
+    assert.equal(check2Json.conditionMet, true);
+    assert.equal(check2Json.notified, true);
+    assert.equal(check2Json.extractedValue, 'In Stock Now!');
+    assert.equal(receivedWebhooks.length, 1);
+
+    // Verify HMAC signature
+    const delivered = receivedWebhooks[0];
+    const expectedSig =
+      'sha256=' + crypto.createHmac('sha256', 'hook-secret').update(delivered.body).digest('hex');
+    assert.equal(delivered.headers['x-notifme-signature'], expectedSig);
+
+    // 8. Notification log recorded
+    const logsRes = await app.request('/api/logs/notifications', { headers: authHeaders });
+    assert.equal(logsRes.status, 200);
+    const { logs } = (await logsRes.json()) as { logs: Array<{ success: boolean; monitorName: string }> };
+    assert.equal(logs.length, 1);
+    assert.equal(logs[0].success, true);
+    assert.equal(logs[0].monitorName, 'Stock Watch');
+  } finally {
+    db.close();
+    targetSite.server.close();
+    webhookSite.server.close();
+  }
+});

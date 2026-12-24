@@ -1,0 +1,32 @@
+{
+  "name": "notifme",
+  "version": "1.0.0",
+  "description": "Universal website inspection and condition-based notification server",
+  "type": "module",
+  "main": "dist/src/server.js",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc",
+    "start": "node dist/src/server.js",
+    "test": "node --test dist/tests/*.test.js",
+    "test:dev": "tsx --test tests/*.test.ts"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.14.0",
+    "cheerio": "^1.0.0",
+    "hono": "^4.7.0",
+    "nodemailer": "^6.10.0",
+    "web-push": "^3.6.7",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "@types/nodemailer": "^6.4.17",
+    "@types/web-push": "^3.6.4",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3"
+  }
+}

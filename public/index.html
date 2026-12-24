@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NotifMe</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div id="auth-gate" class="auth-gate hidden">
+      <div class="auth-card">
+        <div class="brand-title">NOTIFME</div>
+        <form id="login-form">
+          <input
+            type="password"
+            id="login-password"
+            placeholder="Password"
+            autocomplete="current-password"
+            required
+          />
+          <button type="submit" class="btn btn-primary full-width">Sign In</button>
+        </form>
+        <p id="login-error" class="error-text hidden"></p>
+      </div>
+    </div>
+
+    <div id="app-shell" class="app-shell">
+      <header class="topbar">
+        <div class="topbar-actions">
+          <button id="btn-enable-push" class="btn btn-secondary">Browser Push</button>
+          <button id="btn-new-monitor" class="btn btn-primary">+ Monitor</button>
+          <button id="btn-logout" class="btn btn-ghost hidden">Logout</button>
+        </div>
+      </header>
+
+      <main class="container">
+        <section class="stats-grid">
+          <div class="stat-card">
+            <div class="stat-label">TOTAL</div>
+            <div id="stat-total" class="stat-value">0</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">ACTIVE</div>
+            <div id="stat-active" class="stat-value">0</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">TRUE</div>
+            <div id="stat-triggered" class="stat-value">0</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">ALERTS</div>
+            <div id="stat-notifs" class="stat-value">0</div>
+          </div>
+        </section>
+
+        <nav class="tabs">
+          <button class="tab active" data-tab="monitors">Monitors</button>
+          <button class="tab" data-tab="channels">Channels</button>
+          <button class="tab" data-tab="history">Alerts</button>
+        </nav>
+
+        <section id="tab-monitors" class="tab-panel active">
+          <div id="monitors-empty" class="empty-state hidden">
+            <p>No monitors.</p>
+          </div>
+          <div id="monitors-list" class="cards-grid"></div>
+        </section>
+
+        <section id="tab-channels" class="tab-panel">
+          <div class="panel-header">
+            <h2>Channels</h2>
+            <button id="btn-new-channel" class="btn btn-primary btn-sm">+ Channel</button>
+          </div>
+          <div id="channels-empty" class="empty-state hidden">
+            <p>No channels.</p>
+          </div>
+          <div id="channels-list" class="cards-grid"></div>
+        </section>
+
+        <section id="tab-history" class="tab-panel">
+          <div class="panel-header">
+            <h2>Alerts</h2>
+            <button id="btn-refresh-history" class="btn btn-secondary btn-sm">Refresh</button>
+          </div>
+          <div id="history-list" class="table-wrap"></div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Monitor Modal -->
+    <div id="monitor-modal" class="modal hidden" role="dialog" aria-modal="true">
+      <div class="modal-backdrop" data-close="monitor-modal"></div>
+      <div class="modal-dialog modal-xl">
+        <div class="modal-header">
+          <h2 id="monitor-modal-title">New Monitor</h2>
+          <button class="icon-btn" data-close="monitor-modal">x</button>
+        </div>
+        <form id="monitor-form" class="modal-body">
+          <input type="hidden" id="m-id" />
+
+          <div class="editor-grid">
+            <div class="editor-form-col">
+              <div class="form-section">
+                <h3>TARGET</h3>
+                <div class="field">
+                  <label for="m-name">Name</label>
+                  <input id="m-name" type="text" placeholder="Monitor name" required />
+                </div>
+                <div class="field-row">
+                  <div class="field flex-1">
+                    <label for="m-url">URL</label>
+                    <input id="m-url" type="url" placeholder="https://..." required />
+                  </div>
+                  <div class="field w-110">
+                    <label for="m-method">Method</label>
+                    <select id="m-method">
+                      <option value="GET">GET</option>
+                      <option value="POST">POST</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="field-row align-end">
+                  <div class="field flex-1">
+                    <label for="m-fetch-mode">Mode</label>
+                    <select id="m-fetch-mode">
+                      <option value="http">HTTP</option>
+                      <option value="browser">Browser (JS)</option>
+                    </select>
+                  </div>
+                  <button type="button" id="btn-inspect-page" class="btn btn-secondary btn-sm">
+                    Inspect
+                  </button>
+                </div>
+                <details class="advanced-details">
+                  <summary>Headers / Body</summary>
+                  <div class="field">
+                    <label for="m-headers">Headers (JSON)</label>
+                    <textarea id="m-headers" rows="2" placeholder='{"Authorization": "..."}'></textarea>
+                  </div>
+                  <div class="field">
+                    <label for="m-body">Body</label>
+                    <textarea id="m-body" rows="2" placeholder='{"key": "value"}'></textarea>
+                  </div>
+                </details>
+              </div>
+
+              <div class="form-section">
+                <h3>EXTRACT</h3>
+                <div class="field-row">
+                  <div class="field flex-1">
+                    <label for="m-extract-mode">Type</label>
+                    <select id="m-extract-mode">
+                      <option value="css_text">CSS Text</option>
+                      <option value="css_attr">CSS Attr</option>
+                      <option value="css_html">CSS HTML</option>
+                      <option value="css_count">CSS Count</option>
+                      <option value="json_path">JSON Path</option>
+                      <option value="regex">Regex</option>
+                      <option value="full_text">Full Text</option>
+                    </select>
+                  </div>
+                  <div class="field w-150">
+                    <label for="m-transform">Transform</label>
+                    <select id="m-transform">
+                      <option value="trim">Trim</option>
+                      <option value="number">Number</option>
+                      <option value="lowercase">Lowercase</option>
+                      <option value="none">None</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="field" id="field-selector">
+                  <label for="m-selector">Selector / Path</label>
+                  <div class="input-with-btn">
+                    <input id="m-selector" type="text" placeholder=".price, #status, data.price" />
+                    <button type="button" id="btn-test-extract" class="btn btn-secondary btn-sm">
+                      Test
+                    </button>
+                  </div>
+                </div>
+                <div class="field hidden" id="field-attr-name">
+                  <label for="m-attr-name">Attribute</label>
+                  <input id="m-attr-name" type="text" placeholder="href, data-price" />
+                </div>
+              </div>
+
+              <div class="form-section">
+                <h3>CONDITION</h3>
+                <div class="field-row">
+                  <div class="field flex-1">
+                    <label for="m-condition-op">Operator</label>
+                    <select id="m-condition-op">
+                      <option value="contains">Contains</option>
+                      <option value="not_contains">Not Contains</option>
+                      <option value="equals">Equals</option>
+                      <option value="not_equals">Not Equals</option>
+                      <option value="lt">&lt; Less Than</option>
+                      <option value="lte">&lt;= Less or Equal</option>
+                      <option value="gt">&gt; Greater Than</option>
+                      <option value="gte">&gt;= Greater or Equal</option>
+                      <option value="regex">Regex</option>
+                      <option value="exists">Exists</option>
+                      <option value="not_exists">Not Exists</option>
+                      <option value="changed">Changed</option>
+                    </select>
+                  </div>
+                  <div class="field flex-1" id="field-condition-value">
+                    <label for="m-condition-value">Target</label>
+                    <input id="m-condition-value" type="text" placeholder="Value" />
+                  </div>
+                </div>
+                <div class="field-row">
+                  <div class="field flex-1">
+                    <label for="m-trigger-mode">Trigger</label>
+                    <select id="m-trigger-mode">
+                      <option value="on_transition">False -&gt; True</option>
+                      <option value="always_cooldown">Every True (Cooldown)</option>
+                      <option value="on_change">Value Change</option>
+                    </select>
+                  </div>
+                  <div class="field w-110">
+                    <label for="m-interval">Interval (s)</label>
+                    <input id="m-interval" type="number" min="10" max="86400" value="300" />
+                  </div>
+                  <div class="field w-110">
+                    <label for="m-cooldown">Cooldown (m)</label>
+                    <input id="m-cooldown" type="number" min="0" max="10080" value="60" />
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label>Channels</label>
+                  <div id="m-channels-boxes" class="checkbox-list"></div>
+                </div>
+
+                <details class="advanced-details">
+                  <summary>Message / Case</summary>
+                  <div class="field">
+                    <label for="m-message-template">Template ({{name}}, {{value}}, {{previous}}, {{url}})</label>
+                    <textarea id="m-message-template" rows="2"></textarea>
+                  </div>
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="m-case-sensitive" />
+                    Case sensitive
+                  </label>
+                </details>
+              </div>
+            </div>
+
+            <div class="editor-preview-col">
+              <div class="preview-header">
+                <strong>PREVIEW</strong>
+                <span id="inspect-status" class="badge badge-muted">IDLE</span>
+              </div>
+
+              <div id="inspect-result-box" class="inspect-result-box hidden">
+                <div><strong>Value:</strong> <code id="inspect-extracted"></code></div>
+                <div id="inspect-condition-line"></div>
+              </div>
+
+              <div id="preview-placeholder" class="preview-placeholder">
+                Click Inspect to load page and click an element to pick its selector.
+              </div>
+
+              <iframe
+                id="preview-iframe"
+                class="preview-iframe hidden"
+                sandbox="allow-scripts"
+                title="Preview"
+              ></iframe>
+
+              <pre id="preview-raw" class="preview-raw hidden"></pre>
+            </div>
+          </div>
+
+          <div class="modal-footer">
+            <label class="checkbox-inline">
+              <input type="checkbox" id="m-enabled" checked />
+              Enabled
+            </label>
+            <div class="footer-actions">
+              <button type="button" class="btn btn-ghost btn-sm" data-close="monitor-modal">Cancel</button>
+              <button type="submit" class="btn btn-primary btn-sm">Save</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Channel Modal -->
+    <div id="channel-modal" class="modal hidden" role="dialog" aria-modal="true">
+      <div class="modal-backdrop" data-close="channel-modal"></div>
+      <div class="modal-dialog">
+        <div class="modal-header">
+          <h2 id="channel-modal-title">Add Channel</h2>
+          <button class="icon-btn" data-close="channel-modal">x</button>
+        </div>
+        <form id="channel-form" class="modal-body">
+          <input type="hidden" id="c-id" />
+          <div class="field">
+            <label for="c-name">Name</label>
+            <input id="c-name" type="text" placeholder="Channel name" required />
+          </div>
+          <div class="field">
+            <label for="c-type">Type</label>
+            <select id="c-type">
+              <option value="ntfy">ntfy</option>
+              <option value="discord">Discord</option>
+              <option value="slack">Slack</option>
+              <option value="telegram">Telegram</option>
+              <option value="webhook">Webhook</option>
+              <option value="email">Email (SMTP)</option>
+              <option value="web_push">Browser Push</option>
+            </select>
+          </div>
+          <div id="channel-dynamic-fields"></div>
+          <div class="modal-footer">
+            <label class="checkbox-inline">
+              <input type="checkbox" id="c-enabled" checked />
+              Enabled
+            </label>
+            <div class="footer-actions">
+              <button type="button" class="btn btn-ghost btn-sm" data-close="channel-modal">Cancel</button>
+              <button type="submit" class="btn btn-primary btn-sm">Save</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Logs Modal -->
+    <div id="logs-modal" class="modal hidden" role="dialog" aria-modal="true">
+      <div class="modal-backdrop" data-close="logs-modal"></div>
+      <div class="modal-dialog modal-lg">
+        <div class="modal-header">
+          <h2 id="logs-modal-title">Logs</h2>
+          <button class="icon-btn" data-close="logs-modal">x</button>
+        </div>
+        <div class="modal-body">
+          <div id="logs-modal-content" class="table-wrap"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast-container" class="toast-container"></div>
+    <script src="/app.js"></script>
+  </body>
+</html>

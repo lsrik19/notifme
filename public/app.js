@@ -1,0 +1,866 @@
+(() => {
+  const state = {
+    monitors: [],
+    channels: [],
+    notifications: [],
+    authRequired: false,
+    authenticated: true,
+    eventSource: null,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function toast(msg, type = 'success') {
+    const el = document.createElement('div');
+    el.className = `toast ${type}`;
+    el.textContent = msg;
+    $('toast-container').appendChild(el);
+    setTimeout(() => el.remove(), 3500);
+  }
+
+  async function api(url, opts = {}) {
+    const res = await fetch(url, {
+      headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+      ...opts,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      state.authenticated = false;
+      renderAuthGate();
+      throw new Error(data.error || 'Auth required');
+    }
+    if (!res.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function fmtTime(iso) {
+    if (!iso) return '-';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString();
+  }
+
+  function renderAuthGate() {
+    if (state.authRequired && !state.authenticated) {
+      $('auth-gate').classList.remove('hidden');
+      $('app-shell').classList.add('hidden');
+    } else {
+      $('auth-gate').classList.add('hidden');
+      $('app-shell').classList.remove('hidden');
+    }
+    $('btn-logout').classList.toggle('hidden', !state.authRequired || !state.authenticated);
+  }
+
+  function renderStats() {
+    $('stat-total').textContent = String(state.monitors.length);
+    $('stat-active').textContent = String(state.monitors.filter((m) => m.enabled).length);
+    $('stat-triggered').textContent = String(
+      state.monitors.filter((m) => m.lastConditionMet === true).length
+    );
+    $('stat-notifs').textContent = String(state.notifications.length);
+  }
+
+  function renderMonitors() {
+    const list = $('monitors-list');
+    const empty = $('monitors-empty');
+    if (state.monitors.length === 0) {
+      list.innerHTML = '';
+      empty.classList.remove('hidden');
+      return;
+    }
+    empty.classList.add('hidden');
+
+    list.innerHTML = state.monitors
+      .map((m) => {
+        let statusBadge = '<span class="badge badge-muted">PENDING</span>';
+        if (!m.enabled) {
+          statusBadge = '<span class="badge badge-muted">PAUSED</span>';
+        } else if (m.lastError) {
+          statusBadge = '<span class="badge badge-error">ERR</span>';
+        } else if (m.lastConditionMet === true) {
+          statusBadge = '<span class="badge badge-solid">TRUE</span>';
+        } else if (m.lastConditionMet === false) {
+          statusBadge = '<span class="badge badge-outline">FALSE</span>';
+        }
+
+        const chNames = m.channelIds
+          .map((id) => state.channels.find((c) => c.id === id)?.name)
+          .filter(Boolean)
+          .join(', ');
+
+        return `
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">${escapeHtml(m.name)}</div>
+                <div class="card-url">${escapeHtml(m.url)}</div>
+              </div>
+              ${statusBadge}
+            </div>
+            <div class="card-meta">
+              <div class="meta-row">
+                <span class="meta-label">Inspect</span>
+                <span class="meta-val"><code>${escapeHtml(m.extractMode)}</code> ${escapeHtml(m.selector || '(page)')}</span>
+              </div>
+              <div class="meta-row">
+                <span class="meta-label">Rule</span>
+                <span class="meta-val"><code>${escapeHtml(m.conditionOp)}</code> ${escapeHtml(m.conditionValue)}</span>
+              </div>
+              <div class="meta-row">
+                <span class="meta-label">Value</span>
+                <span class="meta-val">${escapeHtml(m.lastValue ?? '-')}</span>
+              </div>
+              <div class="meta-row">
+                <span class="meta-label">Checked</span>
+                <span class="meta-val">${escapeHtml(fmtTime(m.lastCheckedAt))}</span>
+              </div>
+              <div class="meta-row">
+                <span class="meta-label">Channels</span>
+                <span class="meta-val">${escapeHtml(chNames || '-')}</span>
+              </div>
+              ${
+                m.lastError
+                  ? `<div class="error-text">ERR: ${escapeHtml(m.lastError)}</div>`
+                  : ''
+              }
+            </div>
+            <div class="card-actions">
+              <button class="btn btn-secondary btn-sm" data-action="check" data-id="${m.id}">Check</button>
+              <button class="btn btn-secondary btn-sm" data-action="logs" data-id="${m.id}">Logs</button>
+              <button class="btn btn-secondary btn-sm" data-action="edit" data-id="${m.id}">Edit</button>
+              <button class="btn btn-secondary btn-sm" data-action="toggle" data-id="${m.id}">${
+                m.enabled ? 'Pause' : 'Resume'
+              }</button>
+              <button class="btn btn-danger btn-sm" data-action="delete" data-id="${m.id}">Del</button>
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+  }
+
+  function renderChannels() {
+    const list = $('channels-list');
+    const empty = $('channels-empty');
+    if (state.channels.length === 0) {
+      list.innerHTML = '';
+      empty.classList.remove('hidden');
+      return;
+    }
+    empty.classList.add('hidden');
+
+    list.innerHTML = state.channels
+      .map((c) => {
+        const summary = summarizeChannel(c);
+        return `
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">${escapeHtml(c.name)}</div>
+                <div class="card-url">${escapeHtml(c.type)}</div>
+              </div>
+              <span class="badge ${c.enabled ? 'badge-solid' : 'badge-muted'}">${
+                c.enabled ? 'ON' : 'OFF'
+              }</span>
+            </div>
+            <div class="card-meta">
+              <div class="meta-row">
+                <span class="meta-label">Target</span>
+                <span class="meta-val">${escapeHtml(summary)}</span>
+              </div>
+            </div>
+            <div class="card-actions">
+              <button class="btn btn-secondary btn-sm" data-ch-action="test" data-id="${c.id}">Test</button>
+              <button class="btn btn-secondary btn-sm" data-ch-action="edit" data-id="${c.id}">Edit</button>
+              <button class="btn btn-danger btn-sm" data-ch-action="delete" data-id="${c.id}">Del</button>
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+  }
+
+  function summarizeChannel(c) {
+    const cfg = c.config || {};
+    switch (c.type) {
+      case 'ntfy':
+        return `${cfg.server || 'https://ntfy.sh'}/${cfg.topic || ''}`;
+      case 'discord':
+      case 'slack':
+        return cfg.webhookUrl ? 'Webhook' : '-';
+      case 'telegram':
+        return cfg.chatId ? `Chat ${cfg.chatId}` : '-';
+      case 'webhook':
+        return String(cfg.url || '-');
+      case 'email':
+        return `${cfg.to || '-'} (${cfg.host || '-'})`;
+      case 'web_push':
+        return 'Web Push';
+      default:
+        return '-';
+    }
+  }
+
+  function renderHistory() {
+    const wrap = $('history-list');
+    if (state.notifications.length === 0) {
+      wrap.innerHTML = '<div class="empty-state"><p>No alerts.</p></div>';
+      return;
+    }
+
+    wrap.innerHTML = `
+      <table>
+        <thead>
+          <tr>
+            <th>Time</th>
+            <th>Monitor</th>
+            <th>Channel</th>
+            <th>Value</th>
+            <th>Status</th>
+            <th>Message</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${state.notifications
+            .map(
+              (n) => `
+            <tr>
+              <td>${escapeHtml(fmtTime(n.sentAt))}</td>
+              <td>${escapeHtml(n.monitorName)}</td>
+              <td>${escapeHtml(n.channelName)} <code>${escapeHtml(n.channelType)}</code></td>
+              <td><code>${escapeHtml(n.extractedValue ?? '')}</code></td>
+              <td>${
+                n.success
+                  ? '<span class="badge badge-solid">SENT</span>'
+                  : `<span class="badge badge-error" title="${escapeHtml(n.error || '')}">FAIL</span>`
+              }</td>
+              <td>${escapeHtml(n.message)}</td>
+            </tr>
+          `
+            )
+            .join('')}
+        </tbody>
+      </table>
+    `;
+  }
+
+  async function refreshAll() {
+    const [mRes, cRes, nRes] = await Promise.all([
+      api('/api/monitors'),
+      api('/api/channels'),
+      api('/api/logs/notifications'),
+    ]);
+    state.monitors = mRes.monitors || [];
+    state.channels = cRes.channels || [];
+    state.notifications = nRes.logs || [];
+    renderStats();
+    renderMonitors();
+    renderChannels();
+    renderHistory();
+  }
+
+  function openModal(id) {
+    $(id).classList.remove('hidden');
+  }
+
+  function closeModal(id) {
+    $(id).classList.add('hidden');
+  }
+
+  function renderMonitorChannelCheckboxes(selectedIds) {
+    const container = $('m-channels-boxes');
+    if (state.channels.length === 0) {
+      container.innerHTML = '<span class="muted">No channels configured.</span>';
+      return;
+    }
+    container.innerHTML = state.channels
+      .map(
+        (c) => `
+      <label class="checkbox-chip">
+        <input type="checkbox" value="${escapeHtml(c.id)}" ${
+          selectedIds.includes(c.id) ? 'checked' : ''
+        } />
+        ${escapeHtml(c.name)} <span class="muted">(${escapeHtml(c.type)})</span>
+      </label>
+    `
+      )
+      .join('');
+  }
+
+  function syncMonitorFormVisibility() {
+    const extractMode = $('m-extract-mode').value;
+    const conditionOp = $('m-condition-op').value;
+
+    $('field-selector').classList.toggle('hidden', extractMode === 'full_text');
+    $('field-attr-name').classList.toggle('hidden', extractMode !== 'css_attr');
+    $('field-condition-value').classList.toggle(
+      'hidden',
+      conditionOp === 'exists' || conditionOp === 'not_exists' || conditionOp === 'changed'
+    );
+  }
+
+  function openMonitorModal(monitor = null) {
+    $('monitor-modal-title').textContent = monitor ? `Edit: ${monitor.name}` : 'New Monitor';
+    $('m-id').value = monitor?.id || '';
+    $('m-name').value = monitor?.name || '';
+    $('m-url').value = monitor?.url || '';
+    $('m-method').value = monitor?.method || 'GET';
+    $('m-headers').value =
+      monitor && Object.keys(monitor.headers || {}).length > 0
+        ? JSON.stringify(monitor.headers, null, 2)
+        : '';
+    $('m-body').value = monitor?.body || '';
+    $('m-fetch-mode').value = monitor?.fetchMode || 'http';
+    $('m-extract-mode').value = monitor?.extractMode || 'css_text';
+    $('m-selector').value = monitor?.selector || '';
+    $('m-attr-name').value = monitor?.attrName || '';
+    $('m-transform').value = monitor?.transform || 'trim';
+    $('m-condition-op').value = monitor?.conditionOp || 'contains';
+    $('m-condition-value').value = monitor?.conditionValue || '';
+    $('m-trigger-mode').value = monitor?.triggerMode || 'on_transition';
+    $('m-interval').value = String(monitor?.intervalSeconds ?? 300);
+    $('m-cooldown').value = String(monitor?.cooldownMinutes ?? 60);
+    $('m-message-template').value = monitor?.messageTemplate || '';
+    $('m-case-sensitive').checked = Boolean(monitor?.caseSensitive);
+    $('m-enabled').checked = monitor ? monitor.enabled : true;
+
+    renderMonitorChannelCheckboxes(monitor?.channelIds || []);
+    syncMonitorFormVisibility();
+
+    $('inspect-status').textContent = 'IDLE';
+    $('inspect-status').className = 'badge badge-muted';
+    $('inspect-result-box').classList.add('hidden');
+    $('preview-placeholder').classList.remove('hidden');
+    $('preview-iframe').classList.add('hidden');
+    $('preview-iframe').removeAttribute('srcdoc');
+    $('preview-raw').classList.add('hidden');
+    $('preview-raw').textContent = '';
+
+    openModal('monitor-modal');
+  }
+
+  async function runInspect(includePreview) {
+    const url = $('m-url').value.trim();
+    if (!url) {
+      toast('Enter URL first', 'error');
+      return;
+    }
+
+    let headers = {};
+    const rawHeaders = $('m-headers').value.trim();
+    if (rawHeaders) {
+      try {
+        headers = JSON.parse(rawHeaders);
+      } catch {
+        toast('Invalid JSON headers', 'error');
+        return;
+      }
+    }
+
+    $('inspect-status').textContent = 'LOADING';
+    $('inspect-status').className = 'badge badge-outline';
+
+    try {
+      const res = await api('/api/inspect', {
+        method: 'POST',
+        body: JSON.stringify({
+          url,
+          method: $('m-method').value,
+          headers,
+          body: $('m-body').value.trim() || null,
+          fetchMode: $('m-fetch-mode').value,
+          extractMode: $('m-extract-mode').value,
+          selector: $('m-selector').value.trim(),
+          attrName: $('m-attr-name').value.trim() || null,
+          transform: $('m-transform').value,
+          conditionOp: $('m-condition-op').value,
+          conditionValue: $('m-condition-value').value,
+          caseSensitive: $('m-case-sensitive').checked,
+          includePreview,
+        }),
+      });
+
+      $('inspect-status').textContent = `${res.statusCode} | ${res.durationMs}ms`;
+      $('inspect-status').className = 'badge badge-solid';
+
+      $('inspect-result-box').classList.remove('hidden');
+      $('inspect-extracted').textContent =
+        res.extractedValue !== null ? res.extractedValue : '(no match)';
+      $('inspect-condition-line').innerHTML = `<strong>Condition:</strong> ${
+        res.conditionMet
+          ? '<span class="badge badge-solid">TRUE</span>'
+          : '<span class="badge badge-outline">FALSE</span>'
+      } <span class="muted">${escapeHtml(res.conditionReason || '')}</span>`;
+
+      if (includePreview) {
+        $('preview-placeholder').classList.add('hidden');
+        if (res.previewHtml) {
+          $('preview-raw').classList.add('hidden');
+          $('preview-iframe').classList.remove('hidden');
+          $('preview-iframe').srcdoc = res.previewHtml;
+        } else {
+          $('preview-iframe').classList.add('hidden');
+          $('preview-raw').classList.remove('hidden');
+          try {
+            $('preview-raw').textContent = JSON.stringify(JSON.parse(res.rawPreview || ''), null, 2);
+          } catch {
+            $('preview-raw').textContent = res.rawPreview || '(empty)';
+          }
+        }
+      }
+    } catch (err) {
+      $('inspect-status').textContent = 'ERR';
+      $('inspect-status').className = 'badge badge-error';
+      toast(err.message, 'error');
+    }
+  }
+
+  window.addEventListener('message', (event) => {
+    const data = event.data;
+    if (!data || data.type !== 'notifme-element-selected') return;
+    $('m-selector').value = data.selector || '';
+    if ($('m-extract-mode').value === 'full_text' || $('m-extract-mode').value === 'json_path') {
+      $('m-extract-mode').value = 'css_text';
+      syncMonitorFormVisibility();
+    }
+    toast(`Picked <${data.tag}>`);
+    void runInspect(false);
+  });
+
+  function renderChannelFields(type, config = {}) {
+    const wrap = $('channel-dynamic-fields');
+    if (type === 'ntfy') {
+      wrap.innerHTML = `
+        <div class="field">
+          <label for="cc-server">Server</label>
+          <input id="cc-server" type="url" value="${escapeHtml(config.server || 'https://ntfy.sh')}" />
+        </div>
+        <div class="field">
+          <label for="cc-topic">Topic</label>
+          <input id="cc-topic" type="text" value="${escapeHtml(config.topic || '')}" placeholder="my-topic" required />
+        </div>
+        <div class="field">
+          <label for="cc-token">Token (optional)</label>
+          <input id="cc-token" type="password" value="${escapeHtml(config.token || '')}" />
+        </div>
+      `;
+    } else if (type === 'discord' || type === 'slack') {
+      wrap.innerHTML = `
+        <div class="field">
+          <label for="cc-webhookUrl">Webhook URL</label>
+          <input id="cc-webhookUrl" type="url" value="${escapeHtml(config.webhookUrl || '')}" placeholder="https://..." required />
+        </div>
+      `;
+    } else if (type === 'telegram') {
+      wrap.innerHTML = `
+        <div class="field">
+          <label for="cc-botToken">Bot Token</label>
+          <input id="cc-botToken" type="text" value="${escapeHtml(config.botToken || '')}" required />
+        </div>
+        <div class="field">
+          <label for="cc-chatId">Chat ID</label>
+          <input id="cc-chatId" type="text" value="${escapeHtml(config.chatId || '')}" required />
+        </div>
+      `;
+    } else if (type === 'webhook') {
+      wrap.innerHTML = `
+        <div class="field">
+          <label for="cc-url">URL</label>
+          <input id="cc-url" type="url" value="${escapeHtml(config.url || '')}" placeholder="https://..." required />
+        </div>
+        <div class="field">
+          <label for="cc-secret">HMAC Secret (optional)</label>
+          <input id="cc-secret" type="password" value="${escapeHtml(config.secret || '')}" />
+        </div>
+      `;
+    } else if (type === 'email') {
+      wrap.innerHTML = `
+        <div class="field-row">
+          <div class="field flex-1">
+            <label for="cc-host">SMTP Host</label>
+            <input id="cc-host" type="text" value="${escapeHtml(config.host || '')}" required />
+          </div>
+          <div class="field w-110">
+            <label for="cc-port">Port</label>
+            <input id="cc-port" type="number" value="${escapeHtml(config.port || 587)}" required />
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field flex-1">
+            <label for="cc-user">User</label>
+            <input id="cc-user" type="text" value="${escapeHtml(config.user || '')}" />
+          </div>
+          <div class="field flex-1">
+            <label for="cc-pass">Password</label>
+            <input id="cc-pass" type="password" value="${escapeHtml(config.pass || '')}" />
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field flex-1">
+            <label for="cc-from">From</label>
+            <input id="cc-from" type="text" value="${escapeHtml(config.from || '')}" required />
+          </div>
+          <div class="field flex-1">
+            <label for="cc-to">To</label>
+            <input id="cc-to" type="text" value="${escapeHtml(config.to || '')}" required />
+          </div>
+        </div>
+      `;
+    } else {
+      wrap.innerHTML = `<p class="muted">Targets subscribed browsers.</p>`;
+    }
+  }
+
+  function readChannelConfig(type) {
+    const val = (id) => ($(id) ? $(id).value.trim() : '');
+    switch (type) {
+      case 'ntfy':
+        return { server: val('cc-server') || 'https://ntfy.sh', topic: val('cc-topic'), token: val('cc-token') || undefined };
+      case 'discord':
+      case 'slack':
+        return { webhookUrl: val('cc-webhookUrl') };
+      case 'telegram':
+        return { botToken: val('cc-botToken'), chatId: val('cc-chatId') };
+      case 'webhook':
+        return { url: val('cc-url'), secret: val('cc-secret') || undefined };
+      case 'email':
+        return {
+          host: val('cc-host'),
+          port: Number(val('cc-port') || 587),
+          user: val('cc-user') || undefined,
+          pass: val('cc-pass') || undefined,
+          from: val('cc-from'),
+          to: val('cc-to'),
+        };
+      default:
+        return {};
+    }
+  }
+
+  function openChannelModal(channel = null) {
+    $('channel-modal-title').textContent = channel ? `Edit: ${channel.name}` : 'Add Channel';
+    $('c-id').value = channel?.id || '';
+    $('c-name').value = channel?.name || '';
+    $('c-type').value = channel?.type || 'ntfy';
+    $('c-enabled').checked = channel ? channel.enabled : true;
+    renderChannelFields($('c-type').value, channel?.config || {});
+    openModal('channel-modal');
+  }
+
+  async function enableBrowserPush() {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+      toast('Requires HTTPS or localhost', 'error');
+      return;
+    }
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') {
+        toast('Permission denied', 'error');
+        return;
+      }
+      const reg = await navigator.serviceWorker.register('/sw.js');
+      const { publicKey } = await api('/api/push/vapid-public-key');
+      const appServerKey = urlBase64ToUint8Array(publicKey);
+      const sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: appServerKey,
+      });
+      await api('/api/push/subscribe', {
+        method: 'POST',
+        body: JSON.stringify(sub.toJSON()),
+      });
+      toast('Browser Push enabled');
+      await refreshAll();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  }
+
+  function urlBase64ToUint8Array(base64String) {
+    const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+    const rawData = window.atob(base64);
+    const outputArray = new Uint8Array(rawData.length);
+    for (let i = 0; i < rawData.length; ++i) {
+      outputArray[i] = rawData.charCodeAt(i);
+    }
+    return outputArray;
+  }
+
+  function connectEvents() {
+    if (state.eventSource) state.eventSource.close();
+    const es = new EventSource('/api/events');
+    es.addEventListener('update', () => {
+      void refreshAll().catch(() => {});
+    });
+    state.eventSource = es;
+  }
+
+  function bindEvents() {
+    document.querySelectorAll('.tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
+        document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
+        btn.classList.add('active');
+        $(`tab-${btn.dataset.tab}`).classList.add('active');
+      });
+    });
+
+    document.querySelectorAll('[data-close]').forEach((el) => {
+      el.addEventListener('click', () => closeModal(el.dataset.close));
+    });
+
+    $('btn-new-monitor').addEventListener('click', () => openMonitorModal());
+    $('btn-new-channel').addEventListener('click', () => openChannelModal());
+    $('btn-enable-push').addEventListener('click', () => void enableBrowserPush());
+    $('btn-refresh-history').addEventListener('click', () => void refreshAll());
+
+    $('m-extract-mode').addEventListener('change', syncMonitorFormVisibility);
+    $('m-condition-op').addEventListener('change', syncMonitorFormVisibility);
+    $('btn-inspect-page').addEventListener('click', () => void runInspect(true));
+    $('btn-test-extract').addEventListener('click', () => void runInspect(false));
+
+    $('c-type').addEventListener('change', () => {
+      renderChannelFields($('c-type').value, {});
+    });
+
+    $('login-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      $('login-error').classList.add('hidden');
+      try {
+        await api('/api/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({ password: $('login-password').value }),
+        });
+        state.authenticated = true;
+        renderAuthGate();
+        await refreshAll();
+        connectEvents();
+      } catch (err) {
+        $('login-error').textContent = err.message;
+        $('login-error').classList.remove('hidden');
+      }
+    });
+
+    $('btn-logout').addEventListener('click', async () => {
+      await api('/api/auth/logout', { method: 'POST' });
+      state.authenticated = false;
+      renderAuthGate();
+    });
+
+    $('monitor-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      let headers = {};
+      const rawHeaders = $('m-headers').value.trim();
+      if (rawHeaders) {
+        try {
+          headers = JSON.parse(rawHeaders);
+        } catch {
+          toast('Invalid JSON headers', 'error');
+          return;
+        }
+      }
+
+      const channelIds = Array.from(
+        $('m-channels-boxes').querySelectorAll('input[type="checkbox"]:checked')
+      ).map((cb) => cb.value);
+
+      const payload = {
+        name: $('m-name').value.trim(),
+        url: $('m-url').value.trim(),
+        method: $('m-method').value,
+        headers,
+        body: $('m-body').value.trim() || null,
+        fetchMode: $('m-fetch-mode').value,
+        extractMode: $('m-extract-mode').value,
+        selector: $('m-selector').value.trim(),
+        attrName: $('m-attr-name').value.trim() || null,
+        transform: $('m-transform').value,
+        conditionOp: $('m-condition-op').value,
+        conditionValue: $('m-condition-value').value,
+        caseSensitive: $('m-case-sensitive').checked,
+        triggerMode: $('m-trigger-mode').value,
+        intervalSeconds: Number($('m-interval').value || 300),
+        cooldownMinutes: Number($('m-cooldown').value || 60),
+        channelIds,
+        messageTemplate: $('m-message-template').value.trim() || null,
+        enabled: $('m-enabled').checked,
+      };
+
+      const id = $('m-id').value;
+      try {
+        if (id) {
+          await api(`/api/monitors/${id}`, { method: 'PATCH', body: JSON.stringify(payload) });
+          toast('Saved');
+        } else {
+          await api('/api/monitors', { method: 'POST', body: JSON.stringify(payload) });
+          toast('Created');
+        }
+        closeModal('monitor-modal');
+        await refreshAll();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+
+    $('channel-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const type = $('c-type').value;
+      const payload = {
+        name: $('c-name').value.trim(),
+        type,
+        config: readChannelConfig(type),
+        enabled: $('c-enabled').checked,
+      };
+      const id = $('c-id').value;
+      try {
+        if (id) {
+          await api(`/api/channels/${id}`, { method: 'PATCH', body: JSON.stringify(payload) });
+          toast('Saved');
+        } else {
+          await api('/api/channels', { method: 'POST', body: JSON.stringify(payload) });
+          toast('Added');
+        }
+        closeModal('channel-modal');
+        await refreshAll();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+
+    $('monitors-list').addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-action]');
+      if (!btn) return;
+      const id = btn.dataset.id;
+      const action = btn.dataset.action;
+      const monitor = state.monitors.find((m) => m.id === id);
+      if (!monitor) return;
+
+      try {
+        if (action === 'edit') {
+          openMonitorModal(monitor);
+        } else if (action === 'check') {
+          btn.disabled = true;
+          const res = await api(`/api/monitors/${id}/check`, { method: 'POST', body: '{}' });
+          toast(
+            res.error
+              ? `ERR: ${res.error}`
+              : `${res.extractedValue ?? '(empty)'} (${res.conditionMet ? 'TRUE' : 'FALSE'})`,
+            res.error ? 'error' : 'success'
+          );
+          await refreshAll();
+        } else if (action === 'toggle') {
+          await api(`/api/monitors/${id}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ enabled: !monitor.enabled }),
+          });
+          await refreshAll();
+        } else if (action === 'delete') {
+          if (!confirm(`Delete "${monitor.name}"?`)) return;
+          await api(`/api/monitors/${id}`, { method: 'DELETE' });
+          toast('Deleted');
+          await refreshAll();
+        } else if (action === 'logs') {
+          const { logs } = await api(`/api/monitors/${id}/logs`);
+          $('logs-modal-title').textContent = `Logs: ${monitor.name}`;
+          $('logs-modal-content').innerHTML =
+            logs.length === 0
+              ? '<div class="empty-state"><p>No logs.</p></div>'
+              : `
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>HTTP</th>
+                      <th>ms</th>
+                      <th>Value</th>
+                      <th>Cond</th>
+                      <th>Sent</th>
+                      <th>Error</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${logs
+                      .map(
+                        (l) => `
+                      <tr>
+                        <td>${escapeHtml(fmtTime(l.checkedAt))}</td>
+                        <td>${l.statusCode ?? '-'}</td>
+                        <td>${l.durationMs}</td>
+                        <td><code>${escapeHtml(l.extractedValue ?? '')}</code></td>
+                        <td>${
+                          l.conditionMet
+                            ? '<span class="badge badge-solid">TRUE</span>'
+                            : '<span class="badge badge-muted">FALSE</span>'
+                        }</td>
+                        <td>${l.notified ? 'YES' : 'NO'}</td>
+                        <td class="error-text">${escapeHtml(l.error ?? '')}</td>
+                      </tr>
+                    `
+                      )
+                      .join('')}
+                  </tbody>
+                </table>
+              `;
+          openModal('logs-modal');
+        }
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $('channels-list').addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-ch-action]');
+      if (!btn) return;
+      const id = btn.dataset.id;
+      const action = btn.dataset.chAction;
+      const channel = state.channels.find((c) => c.id === id);
+      if (!channel) return;
+
+      try {
+        if (action === 'edit') {
+          openChannelModal(channel);
+        } else if (action === 'test') {
+          btn.disabled = true;
+          await api(`/api/channels/${id}/test`, { method: 'POST', body: '{}' });
+          toast(`Test sent: ${channel.name}`);
+        } else if (action === 'delete') {
+          if (!confirm(`Delete "${channel.name}"?`)) return;
+          await api(`/api/channels/${id}`, { method: 'DELETE' });
+          toast('Deleted');
+          await refreshAll();
+        }
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  async function init() {
+    bindEvents();
+    const auth = await api('/api/auth/status');
+    state.authRequired = auth.authRequired;
+    state.authenticated = auth.authenticated;
+    renderAuthGate();
+    if (state.authenticated) {
+      await refreshAll();
+      connectEvents();
+    }
+  }
+
+  void init();
+})();

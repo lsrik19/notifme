@@ -1,0 +1,5 @@
+# Replace alerts.yourdomain.com with your domain pointing to your AWS VPS IP.
+# Caddy automatically provisions and renews HTTPS certificates from Let's Encrypt.
+alerts.yourdomain.com {
+    reverse_proxy 127.0.0.1:3000
+}

@@ -1,0 +1,15 @@
+[Unit]
+Description=NotifMe Universal Website Condition Monitor
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/notifme
+EnvironmentFile=/opt/notifme/.env
+ExecStart=/usr/bin/node /opt/notifme/dist/src/server.js
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
