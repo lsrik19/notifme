@@ -8,6 +8,12 @@
     <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png?v=2" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.json" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Bungee&family=Syne:wght@800&display=swap"
+      rel="stylesheet"
+    />
     <script>
       (function () {
         try {
@@ -22,8 +28,7 @@
     <div id="auth-gate" class="auth-gate hidden">
       <div class="auth-card">
         <div class="auth-brand">
-          <img src="/logo-192.png" alt="NotifMe" class="auth-logo" width="52" height="52" />
-          <div class="brand-title">NOTIFME</div>
+          <div class="brand-wordmark">notifme</div>
         </div>
         <form id="login-form">
           <input
@@ -42,7 +47,7 @@
     <div id="app-shell" class="app-shell">
       <header class="topbar">
         <a href="/" class="topbar-brand" title="NotifMe">
-          <img src="/logo-64.png" alt="NotifMe" class="topbar-logo" width="32" height="32" />
+          <span class="brand-wordmark">notifme</span>
         </a>
         <div class="topbar-actions">
           <button id="btn-theme-toggle" class="btn btn-secondary" type="button">Light</button>

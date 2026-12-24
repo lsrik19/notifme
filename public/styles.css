@@ -146,22 +146,23 @@ code {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
-.auth-logo {
-  width: 52px;
-  height: 52px;
-  display: block;
-  filter: var(--logo-filter);
-}
-
-.brand-title {
-  font-family: var(--mono);
-  font-weight: 700;
-  font-size: 14px;
-  letter-spacing: 0.06em;
+.brand-wordmark {
+  font-family: 'Bungee', 'Syne', var(--mono);
+  font-weight: 400;
+  font-size: 22px;
+  line-height: 1;
+  letter-spacing: 0.04em;
   color: var(--text);
+  text-shadow: 2px 2px 0 var(--ph-orange);
+  user-select: none;
+  transition: text-shadow 0.12s ease, transform 0.12s ease;
+}
+
+.topbar-brand:hover .brand-wordmark {
+  text-shadow: 2px 2px 0 var(--ph-yellow);
 }
 
 .auth-card form {
@@ -190,13 +191,6 @@ code {
   display: inline-flex;
   align-items: center;
   text-decoration: none;
-}
-
-.topbar-logo {
-  width: 32px;
-  height: 32px;
-  display: block;
-  filter: var(--logo-filter);
 }
 
 .topbar-actions {
