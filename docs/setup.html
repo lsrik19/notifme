@@ -17,44 +17,49 @@
 
     <h1>Setup &amp; Deployment</h1>
 
-    <h2>Local Node.js</h2>
-    <pre>npm install
+    <h2>Local (Linux / macOS / Windows)</h2>
+    <p>Requires <strong>Node.js 22.5+</strong> (uses built-in <code>node:sqlite</code>).</p>
+    <pre><code>npm install
 npm run build
-cp .env.example .env
-npm start</pre>
+
+# Copy environment template:
+# Linux / macOS:  cp .env.example .env
+# Windows (PS):   Copy-Item .env.example .env
+
+npm start</code></pre>
     <p>For development with auto-reload: <code>npm run dev</code></p>
 
-    <h2>Docker Compose (Linux VPS)</h2>
-    <pre>cp .env.example .env
-# Set ADMIN_PASSWORD in .env before exposing publicly
-docker compose up -d --build</pre>
+    <h2>Docker Compose (Linux / macOS / Windows)</h2>
+    <pre><code># Set ADMIN_PASSWORD in .env before exposing publicly
+docker compose up -d --build</code></pre>
     <p>
       SQLite persists in <code>./data/notifme.db</code>. Set <code>INSTALL_BROWSER: "true"</code> in
       <code>docker-compose.yml</code> if headless Chromium is needed. Use <code>deploy/Caddyfile</code>
       for automatic HTTPS.
     </p>
 
-    <h2>Linux systemd</h2>
-    <pre>npm ci &amp;&amp; npm run build
-cp .env.example .env
+    <h2>Linux Background Service (<code>systemd</code>)</h2>
+    <pre><code>npm ci &amp;&amp; npm run build
 sudo cp deploy/notifme.service /etc/systemd/system/notifme.service
 sudo systemctl daemon-reload
-sudo systemctl enable --now notifme</pre>
+sudo systemctl enable --now notifme</code></pre>
 
-    <h2>Render</h2>
+    <h2>Windows Background Service</h2>
+    <p>Run directly at logon using Task Scheduler or <code>nssm</code>:</p>
+    <pre><code>node --env-file=.env dist\src\server.js</code></pre>
     <p>
-      Use <code>render.yaml</code> for a Docker web service with a 1 GB persistent disk at
-      <code>/app/data</code> and <code>/api/health</code> checks.
+      In Task Scheduler, set the action program to <code>node.exe</code>, arguments to
+      <code>--env-file=.env dist\src\server.js</code>, and "Start in" to your NotifMe folder.
     </p>
 
-    <h2>macOS launchd</h2>
-    <p>Save as <code>~/Library/LaunchAgents/com.notifme.server.plist</code>:</p>
-    <pre>&lt;plist version="1.0"&gt;
+    <h2>macOS Background Service (<code>launchd</code>)</h2>
+    <p>Save as <code>~/Library/LaunchAgents/com.notifme.server.plist</code> (replace paths with your <code>which node</code> and project folder):</p>
+    <pre><code>&lt;plist version="1.0"&gt;
 &lt;dict&gt;
   &lt;key&gt;Label&lt;/key&gt;&lt;string&gt;com.notifme.server&lt;/string&gt;
   &lt;key&gt;ProgramArguments&lt;/key&gt;
   &lt;array&gt;
-    &lt;string&gt;/opt/homebrew/bin/node&lt;/string&gt;
+    &lt;string&gt;/path/to/node&lt;/string&gt;
     &lt;string&gt;--optimize-for-size&lt;/string&gt;
     &lt;string&gt;--max-old-space-size=48&lt;/string&gt;
     &lt;string&gt;--env-file=/path/to/notifme/.env&lt;/string&gt;
@@ -64,6 +69,12 @@ sudo systemctl enable --now notifme</pre>
   &lt;key&gt;RunAtLoad&lt;/key&gt;&lt;true/&gt;
   &lt;key&gt;KeepAlive&lt;/key&gt;&lt;true/&gt;
 &lt;/dict&gt;
-&lt;/plist&gt;</pre>
+&lt;/plist&gt;</code></pre>
+
+    <h2>Render</h2>
+    <p>
+      Includes <code>render.yaml</code> for a Docker web service with a 1 GB persistent disk at
+      <code>/app/data</code> and <code>/api/health</code> health checks.
+    </p>
   </body>
 </html>

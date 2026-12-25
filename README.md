@@ -1,13 +1,23 @@
 # NotifMe
 
-Self-hosted website inspection and condition-based notification server (`Node.js 22.5+`, SQLite, Hono).
+Self-hosted, cross-platform website inspection and condition-based notification server (`Node.js 22.5+`, SQLite, Hono). Runs on Linux, macOS, Windows, and Docker.
 
 ## Quick Start
 
 ```bash
 npm install
 npm run build
+```
+
+Copy `.env.example` to `.env` (optional for local use), then start:
+
+```bash
+# Linux / macOS
 cp .env.example .env
+
+# Windows PowerShell
+Copy-Item .env.example .env
+
 npm start
 ```
 

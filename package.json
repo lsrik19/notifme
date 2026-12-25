@@ -8,8 +8,8 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/src/server.js",
-    "test": "node --test dist/tests/*.test.js",
-    "test:dev": "tsx --test tests/*.test.ts"
+    "test": "node --test \"dist/tests/*.test.js\"",
+    "test:dev": "tsx --test \"tests/*.test.ts\""
   },
   "engines": {
     "node": ">=22.5.0"

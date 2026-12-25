@@ -565,16 +565,18 @@ export function createApp(deps: AppDependencies): Hono {
     '.ico': 'image/x-icon',
   };
 
+  const resolvedPublicDir = path.resolve(publicDir);
+
   app.get('*', async (c) => {
     const reqPath = c.req.path === '/' ? '/index.html' : c.req.path;
-    const safeRel = path.normalize(reqPath).replace(/^(\.\.(\/|\\|$))+/, '');
-    let filePath = path.join(publicDir, safeRel);
-    let stat = filePath.startsWith(publicDir)
+    const safeRel = path.normalize(reqPath.replace(/^[/\\]+/, '')).replace(/^(\.\.(\/|\\|$))+/, '');
+    let filePath = path.resolve(resolvedPublicDir, safeRel);
+    let stat = filePath.startsWith(resolvedPublicDir + path.sep)
       ? await fs.stat(filePath).catch(() => null)
       : null;
 
     if (!stat || stat.isDirectory()) {
-      filePath = path.join(publicDir, 'index.html');
+      filePath = path.join(resolvedPublicDir, 'index.html');
       stat = await fs.stat(filePath).catch(() => null);
     }
 
