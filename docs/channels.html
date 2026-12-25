@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Channels — NotifMe Docs</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <nav>
+      <a href="index.html">NotifMe</a>
+      <a href="setup.html">Setup</a>
+      <a href="rules.html">Rules</a>
+      <a href="channels.html"><strong>Channels</strong></a>
+      <a href="api.html">API</a>
+    </nav>
+
+    <h1>Notification Channels</h1>
+
+    <table>
+      <thead>
+        <tr><th>Type</th><th>Config Fields</th><th>Notes</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>ntfy</code></td>
+          <td><code>server</code>, <code>topic</code>, <code>token</code> (opt)</td>
+          <td>Instant phone/desktop push via ntfy.sh or self-hosted ntfy</td>
+        </tr>
+        <tr>
+          <td><code>web_push</code></td>
+          <td>(none)</td>
+          <td>VAPID browser push via <code>public/sw.js</code> (requires HTTPS or localhost)</td>
+        </tr>
+        <tr>
+          <td><code>discord</code></td>
+          <td><code>webhookUrl</code></td>
+          <td>Rich embed with extracted value and condition</td>
+        </tr>
+        <tr>
+          <td><code>slack</code></td>
+          <td><code>webhookUrl</code></td>
+          <td>Incoming webhook message</td>
+        </tr>
+        <tr>
+          <td><code>telegram</code></td>
+          <td><code>botToken</code>, <code>chatId</code></td>
+          <td>Telegram Bot API <code>sendMessage</code></td>
+        </tr>
+        <tr>
+          <td><code>email</code></td>
+          <td><code>host</code>, <code>port</code>, <code>from</code>, <code>to</code>, <code>user</code>, <code>pass</code></td>
+          <td>SMTP via Nodemailer</td>
+        </tr>
+        <tr>
+          <td><code>webhook</code></td>
+          <td><code>url</code>, <code>secret</code> (opt)</td>
+          <td>JSON POST; signs body with <code>X-NotifMe-Signature: sha256=...</code> if secret set</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>Message Templates</h2>
+    <p>
+      Supported placeholders: <code>{{name}}</code>, <code>{{url}}</code>, <code>{{value}}</code>,
+      <code>{{previous}}</code>, <code>{{condition}}</code>, <code>{{reason}}</code>, <code>{{time}}</code>.
+    </p>
+  </body>
+</html>

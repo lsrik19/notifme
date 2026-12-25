@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NotifMe Docs</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <nav>
+      <a href="index.html"><strong>NotifMe</strong></a>
+      <a href="setup.html">Setup</a>
+      <a href="rules.html">Rules</a>
+      <a href="channels.html">Channels</a>
+      <a href="api.html">API</a>
+    </nav>
+
+    <h1>NotifMe</h1>
+    <p>
+      Self-hosted website and API monitor. Fetches a URL on a schedule, extracts a value,
+      evaluates one or more conditions, and sends notifications when true.
+    </p>
+
+    <h2>Requirements</h2>
+    <ul>
+      <li>Node.js 22.5+ (uses built-in <code>node:sqlite</code>)</li>
+      <li>Optional: Playwright / Chromium for JS-rendered SPAs</li>
+    </ul>
+
+    <h2>Pages</h2>
+    <ul>
+      <li><a href="setup.html">Setup &amp; Deployment</a> — local, Docker, systemd, Render, macOS launchd</li>
+      <li><a href="rules.html">Extraction &amp; Condition Rules</a> — selectors, JSON paths, multi-rule AND/OR, triggers</li>
+      <li><a href="channels.html">Notification Channels</a> — ntfy, Web Push, Discord, Slack, Telegram, SMTP, Webhooks</li>
+      <li><a href="api.html">Configuration &amp; API</a> — environment variables and REST endpoints</li>
+    </ul>
+  </body>
+</html>

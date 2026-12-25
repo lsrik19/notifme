@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>API — NotifMe Docs</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <nav>
+      <a href="index.html">NotifMe</a>
+      <a href="setup.html">Setup</a>
+      <a href="rules.html">Rules</a>
+      <a href="channels.html">Channels</a>
+      <a href="api.html"><strong>API</strong></a>
+    </nav>
+
+    <h1>Configuration &amp; API</h1>
+
+    <h2>Environment Variables (<code>.env</code>)</h2>
+    <table>
+      <thead>
+        <tr><th>Variable</th><th>Default</th><th>Description</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>PORT</code></td><td><code>3000</code></td><td>HTTP server port</td></tr>
+        <tr><td><code>HOST</code></td><td><code>0.0.0.0</code></td><td>Bind address</td></tr>
+        <tr><td><code>DATA_DIR</code></td><td><code>./data</code></td><td>SQLite directory</td></tr>
+        <tr><td><code>DB_PATH</code></td><td><code>&lt;DATA_DIR&gt;/notifme.db</code></td><td>Override SQLite path</td></tr>
+        <tr><td><code>ADMIN_PASSWORD</code></td><td>unset</td><td>Enables login cookie / Bearer auth</td></tr>
+        <tr><td><code>SESSION_SECRET</code></td><td><code>ADMIN_PASSWORD</code></td><td>Cookie signing secret</td></tr>
+        <tr><td><code>ALLOW_PRIVATE_NETWORKS</code></td><td><code>false</code></td><td>Allow localhost/private IPs</td></tr>
+        <tr><td><code>CHECK_TICK_MS</code></td><td><code>10000</code></td><td>Scheduler poll interval (ms)</td></tr>
+        <tr><td><code>MAX_CONCURRENT_CHECKS</code></td><td><code>5</code></td><td>Worker pool concurrency</td></tr>
+        <tr><td><code>REQUEST_TIMEOUT_MS</code></td><td><code>15000</code></td><td>Outbound fetch timeout (ms)</td></tr>
+        <tr><td><code>USER_AGENT</code></td><td>NotifMe UA</td><td>Outbound HTTP User-Agent</td></tr>
+        <tr><td><code>BROWSER_WS_ENDPOINT</code></td><td>unset</td><td>Remote Playwright WebSocket URL</td></tr>
+        <tr><td><code>CRON_SECRET</code></td><td>unset</td><td>Secret for <code>x-cron-secret</code> header</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Endpoints</h2>
+    <table>
+      <thead>
+        <tr><th>Route</th><th>Description</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>GET /api/health</code></td><td>Status and monitor counts</td></tr>
+        <tr><td><code>POST /api/inspect</code></td><td>Inspect URL, test rules, optional preview HTML</td></tr>
+        <tr><td><code>GET /api/monitors</code></td><td>List monitors</td></tr>
+        <tr><td><code>POST /api/monitors</code></td><td>Create monitor (validates rules)</td></tr>
+        <tr><td><code>PATCH /api/monitors/:id</code></td><td>Update monitor</td></tr>
+        <tr><td><code>DELETE /api/monitors/:id</code></td><td>Delete monitor</td></tr>
+        <tr><td><code>POST /api/monitors/:id/check</code></td><td>Run immediate check</td></tr>
+        <tr><td><code>POST /api/monitors/:id/clone</code></td><td>Clone monitor (paused)</td></tr>
+        <tr><td><code>POST /api/monitors/check-all</code></td><td>Run all enabled monitors</td></tr>
+        <tr><td><code>GET /api/monitors/:id/logs</code></td><td>Check logs</td></tr>
+        <tr><td><code>GET /api/channels</code> / <code>POST</code> / <code>PATCH</code> / <code>DELETE</code></td><td>Manage channels</td></tr>
+        <tr><td><code>POST /api/channels/:id/test</code></td><td>Send test alert</td></tr>
+        <tr><td><code>GET /api/export</code> / <code>POST /api/import</code></td><td>Backup and restore JSON</td></tr>
+        <tr><td><code>GET /api/logs/notifications</code></td><td>Notification history</td></tr>
+        <tr><td><code>GET /api/events</code></td><td>SSE live update stream</td></tr>
+        <tr><td><code>POST /api/cron/tick</code></td><td>Trigger scheduler tick</td></tr>
+      </tbody>
+    </table>
+  </body>
+</html>

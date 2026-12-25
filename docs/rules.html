@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Rules — NotifMe Docs</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <nav>
+      <a href="index.html">NotifMe</a>
+      <a href="setup.html">Setup</a>
+      <a href="rules.html"><strong>Rules</strong></a>
+      <a href="channels.html">Channels</a>
+      <a href="api.html">API</a>
+    </nav>
+
+    <h1>Extraction &amp; Condition Rules</h1>
+
+    <h2>Extraction Modes</h2>
+    <table>
+      <thead>
+        <tr><th>Mode</th><th>Description</th><th>Example</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>css_text</code></td><td>Text of first CSS match</td><td><code>#price</code></td></tr>
+        <tr><td><code>css_all_text</code></td><td>All matching elements joined by <code>|</code></td><td><code>.sizes button:not([disabled])</code></td></tr>
+        <tr><td><code>css_attr</code></td><td>HTML attribute value</td><td><code>a.download</code> + attr <code>href</code></td></tr>
+        <tr><td><code>css_html</code></td><td>Inner HTML of first match</td><td><code>.banner</code></td></tr>
+        <tr><td><code>css_count</code></td><td>Number of matching elements</td><td><code>.in-stock</code></td></tr>
+        <tr><td><code>script_json</code></td><td>JSON inside <code>ld+json</code> or <code>#__NEXT_DATA__</code></td><td><code>offers.availability</code> or <code>script#__NEXT_DATA__ :: props.stock</code></td></tr>
+        <tr><td><code>json_path</code></td><td>Dot/bracket lookup on JSON API</td><td><code>data.items[0].price</code></td></tr>
+        <tr><td><code>regex</code></td><td>Regex capture group 1 or full match</td><td><code>"available":(true|false)</code></td></tr>
+        <tr><td><code>full_text</code></td><td>Normalized text of entire page</td><td>(none)</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Transforms</h2>
+    <ul>
+      <li><code>trim</code> — collapse whitespace and trim ends</li>
+      <li><code>lowercase</code> — trim and lowercase</li>
+      <li><code>number</code> — extract first number (<code>$1,299.50</code> → <code>1299.5</code>)</li>
+      <li><code>none</code> — raw string</li>
+    </ul>
+
+    <h2>Condition Operators</h2>
+    <p>
+      <code>contains</code>, <code>not_contains</code>, <code>equals</code>, <code>not_equals</code>,
+      <code>lt</code>, <code>lte</code>, <code>gt</code>, <code>gte</code>, <code>regex</code>,
+      <code>exists</code>, <code>not_exists</code>, <code>changed</code>.
+    </p>
+
+    <h2>Multi-Rule &amp; Trigger Behavior</h2>
+    <ul>
+      <li><strong>Extra Rules</strong>: Combine multiple rules against one HTTP fetch with <code>AND</code> or <code>OR</code>.</li>
+      <li><strong>on_transition</strong>: Notify once when condition flips false → true.</li>
+      <li><strong>always_cooldown</strong>: Notify every true check after <code>cooldownMinutes</code>.</li>
+      <li><strong>on_change</strong>: Notify when extracted value changes while condition is true.</li>
+      <li><strong>notifyOnRecovery</strong>: Also notify when condition returns true → false.</li>
+      <li><strong>allowHttpError</strong>: Off by default; HTTP 4xx/5xx responses pause evaluation with exponential backoff to prevent false positives.</li>
+    </ul>
+  </body>
+</html>

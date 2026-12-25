@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Setup — NotifMe Docs</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <nav>
+      <a href="index.html">NotifMe</a>
+      <a href="setup.html"><strong>Setup</strong></a>
+      <a href="rules.html">Rules</a>
+      <a href="channels.html">Channels</a>
+      <a href="api.html">API</a>
+    </nav>
+
+    <h1>Setup &amp; Deployment</h1>
+
+    <h2>Local Node.js</h2>
+    <pre>npm install
+npm run build
+cp .env.example .env
+npm start</pre>
+    <p>For development with auto-reload: <code>npm run dev</code></p>
+
+    <h2>Docker Compose (Linux VPS)</h2>
+    <pre>cp .env.example .env
+# Set ADMIN_PASSWORD in .env before exposing publicly
+docker compose up -d --build</pre>
+    <p>
+      SQLite persists in <code>./data/notifme.db</code>. Set <code>INSTALL_BROWSER: "true"</code> in
+      <code>docker-compose.yml</code> if headless Chromium is needed. Use <code>deploy/Caddyfile</code>
+      for automatic HTTPS.
+    </p>
+
+    <h2>Linux systemd</h2>
+    <pre>npm ci &amp;&amp; npm run build
+cp .env.example .env
+sudo cp deploy/notifme.service /etc/systemd/system/notifme.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now notifme</pre>
+
+    <h2>Render</h2>
+    <p>
+      Use <code>render.yaml</code> for a Docker web service with a 1 GB persistent disk at
+      <code>/app/data</code> and <code>/api/health</code> checks.
+    </p>
+
+    <h2>macOS launchd</h2>
+    <p>Save as <code>~/Library/LaunchAgents/com.notifme.server.plist</code>:</p>
+    <pre>&lt;plist version="1.0"&gt;
+&lt;dict&gt;
+  &lt;key&gt;Label&lt;/key&gt;&lt;string&gt;com.notifme.server&lt;/string&gt;
+  &lt;key&gt;ProgramArguments&lt;/key&gt;
+  &lt;array&gt;
+    &lt;string&gt;/opt/homebrew/bin/node&lt;/string&gt;
+    &lt;string&gt;--optimize-for-size&lt;/string&gt;
+    &lt;string&gt;--max-old-space-size=48&lt;/string&gt;
+    &lt;string&gt;--env-file=/path/to/notifme/.env&lt;/string&gt;
+    &lt;string&gt;/path/to/notifme/dist/src/server.js&lt;/string&gt;
+  &lt;/array&gt;
+  &lt;key&gt;WorkingDirectory&lt;/key&gt;&lt;string&gt;/path/to/notifme&lt;/string&gt;
+  &lt;key&gt;RunAtLoad&lt;/key&gt;&lt;true/&gt;
+  &lt;key&gt;KeepAlive&lt;/key&gt;&lt;true/&gt;
+&lt;/dict&gt;
+&lt;/plist&gt;</pre>
+  </body>
+</html>
