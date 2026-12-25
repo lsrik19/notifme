@@ -104,20 +104,20 @@ async function fetchWithHttp(
     for (let hop = 0; hop <= maxRedirects; hop++) {
       const validated = await validateOutboundUrl(currentUrl, config.allowPrivateNetworks);
 
-      const headers = new Headers({
+      const headers: Record<string, string> = {
         'User-Agent': config.userAgent,
         Accept: 'text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.8',
         'Accept-Language': 'en-US,en;q=0.9',
-      });
+      };
 
       if (hop === 0) {
-        if (options.etag) headers.set('If-None-Match', options.etag);
-        if (options.lastModified) headers.set('If-Modified-Since', options.lastModified);
+        if (options.etag) headers['If-None-Match'] = options.etag;
+        if (options.lastModified) headers['If-Modified-Since'] = options.lastModified;
       }
 
       if (options.headers) {
         for (const [k, v] of Object.entries(options.headers)) {
-          if (k.trim()) headers.set(k.trim(), v);
+          if (k.trim()) headers[k.trim()] = v;
         }
       }
 
