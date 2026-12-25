@@ -6,6 +6,8 @@ export interface AppConfig {
   dbPath: string;
   adminPassword: string | null;
   sessionSecret: string;
+  encryptionSecret: string;
+  tokenTtlMs: number;
   allowPrivateNetworks: boolean;
   checkTickMs: number;
   maxConcurrentChecks: number;
@@ -24,13 +26,20 @@ export function loadConfig(): AppConfig {
   const dataDir = process.env.DATA_DIR || path.resolve(process.cwd(), 'data');
   const dbPath = process.env.DB_PATH || path.join(dataDir, 'notifme.db');
   const adminPassword = process.env.ADMIN_PASSWORD?.trim() || null;
+  const sessionSecret = process.env.SESSION_SECRET || adminPassword || 'notifme-local-secret';
 
   return {
     port: Number.isFinite(port) ? port : 3000,
     host: process.env.HOST || '0.0.0.0',
     dbPath,
     adminPassword,
-    sessionSecret: process.env.SESSION_SECRET || adminPassword || 'notifme-local-secret',
+    sessionSecret,
+    encryptionSecret: process.env.ENCRYPTION_KEY?.trim() || sessionSecret,
+    tokenTtlMs: Math.max(
+      60_000,
+      parseInt(process.env.TOKEN_TTL_MS || String(14 * 24 * 60 * 60 * 1000), 10) ||
+        14 * 24 * 60 * 60 * 1000
+    ),
     allowPrivateNetworks: process.env.ALLOW_PRIVATE_NETWORKS === 'true',
     checkTickMs: Math.max(2000, parseInt(process.env.CHECK_TICK_MS || '10000', 10) || 10000),
     maxConcurrentChecks: Math.max(1, parseInt(process.env.MAX_CONCURRENT_CHECKS || '5', 10) || 5),

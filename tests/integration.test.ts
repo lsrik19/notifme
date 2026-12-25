@@ -6,7 +6,13 @@ import { createApp } from '../src/app.js';
 import type { AppConfig } from '../src/config.js';
 import { NotifMeDB } from '../src/db.js';
 import { NotifierService } from '../src/notifier.js';
-import { computeBackoffSeconds, MonitorScheduler } from '../src/scheduler.js';
+import {
+  computeBackoffSeconds,
+  computeJitteredSeconds,
+  isInQuietHours,
+  MonitorScheduler,
+} from '../src/scheduler.js';
+import { REDACTED_MASK, signAuthToken, verifyAuthToken } from '../src/security.js';
 
 function startHttpServer(
   handler: (req: http.IncomingMessage, res: http.ServerResponse) => void
@@ -47,6 +53,8 @@ test('end-to-end: auth, page inspect, condition transition, and signed webhook d
     dbPath: ':memory:',
     adminPassword: 'super-secret-password',
     sessionSecret: 'test-session-secret',
+    encryptionSecret: 'test-encryption-secret',
+    tokenTtlMs: 600_000,
     allowPrivateNetworks: true,
     checkTickMs: 60_000,
     maxConcurrentChecks: 2,
@@ -235,6 +243,8 @@ test('multi-rule OR evaluation and retry on notification failure', async () => {
     dbPath: ':memory:',
     adminPassword: null,
     sessionSecret: 'test-secret',
+    encryptionSecret: 'test-encryption-secret',
+    tokenTtlMs: 600_000,
     allowPrivateNetworks: true,
     checkTickMs: 60_000,
     maxConcurrentChecks: 2,
@@ -334,6 +344,8 @@ test('correctness: HTTP 503 does not trigger false positive, invalid rules rejec
     dbPath: ':memory:',
     adminPassword: null,
     sessionSecret: 'test-secret',
+    encryptionSecret: 'test-encryption-secret',
+    tokenTtlMs: 600_000,
     allowPrivateNetworks: true,
     checkTickMs: 60_000,
     maxConcurrentChecks: 2,
@@ -471,6 +483,8 @@ test('scheduler: exponential backoff, full tick pool drain, and ETag static cach
     dbPath: ':memory:',
     adminPassword: null,
     sessionSecret: 'test-secret',
+    encryptionSecret: 'test-encryption-secret',
+    tokenTtlMs: 600_000,
     allowPrivateNetworks: true,
     checkTickMs: 60_000,
     maxConcurrentChecks: 2,
@@ -535,5 +549,197 @@ test('scheduler: exponential backoff, full tick pool drain, and ETag static cach
   } finally {
     db.close();
     targetSite.server.close();
+  }
+});
+
+test('security & extensibility: token expiry, rate limit, secret redaction, 304, fallbacks, and agent ingest', async () => {
+  // 1. Auth token expiry check
+  const expiredTok = signAuthToken('pw', 'sec', -1000);
+  assert.equal(verifyAuthToken(expiredTok, 'pw', 'sec'), false);
+  const validTok = signAuthToken('pw', 'sec', 60_000);
+  assert.equal(verifyAuthToken(validTok, 'pw', 'sec'), true);
+
+  // 2. Quiet hours & jitter checks
+  assert.equal(computeJitteredSeconds(100, 0), 100);
+  const lateNight = new Date('2026-12-25T23:30:00');
+  const noon = new Date('2026-12-25T12:00:00');
+  assert.equal(isInQuietHours('23:00', '07:00', lateNight), true);
+  assert.equal(isInQuietHours('23:00', '07:00', noon), false);
+
+  let targetHits = 0;
+  const targetSite = await startHttpServer((req, res) => {
+    targetHits++;
+    if (req.headers['if-none-match'] === '"v1"') {
+      res.writeHead(304, { ETag: '"v1"' });
+      res.end();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html', ETag: '"v1"' });
+    res.end('<html><body><span itemprop="price">$29.99</span></body></html>');
+  });
+
+  const receivedAlerts: string[] = [];
+  const webhookSite = await startHttpServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      receivedAlerts.push(Buffer.concat(chunks).toString('utf8'));
+      res.writeHead(200);
+      res.end('ok');
+    });
+  });
+
+  const config: AppConfig = {
+    port: 0,
+    host: '127.0.0.1',
+    dbPath: ':memory:',
+    adminPassword: 'admin-secret',
+    sessionSecret: 'test-session',
+    encryptionSecret: 'test-enc-key',
+    tokenTtlMs: 600_000,
+    allowPrivateNetworks: true,
+    checkTickMs: 60_000,
+    maxConcurrentChecks: 2,
+    requestTimeoutMs: 5000,
+    userAgent: 'NotifMe-Test/1.0',
+    browserWsEndpoint: null,
+    vapidPublicKey: null,
+    vapidPrivateKey: null,
+    vapidSubject: 'mailto:test@example.com',
+    cronSecret: null,
+  };
+
+  const db = new NotifMeDB(':memory:', config.encryptionSecret);
+  const notifier = new NotifierService(db, config);
+  const scheduler = new MonitorScheduler(db, notifier, config);
+  const app = createApp({ db, notifier, scheduler, config });
+
+  try {
+    // 3. Login rate limit returns 429 after 5 failed attempts
+    for (let i = 0; i < 5; i++) {
+      const badLogin = await app.request('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '198.51.100.10' },
+        body: JSON.stringify({ password: 'wrong' }),
+      });
+      assert.equal(badLogin.status, 401);
+    }
+    const lockedLogin = await app.request('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '198.51.100.10' },
+      body: JSON.stringify({ password: 'wrong' }),
+    });
+    assert.equal(lockedLogin.status, 429);
+
+    const authHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${config.adminPassword}`,
+    };
+
+    // 4. Reject invalid channel config on create
+    const badCh = await app.request('/api/channels', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ name: 'Bad', type: 'ntfy', config: {} }),
+    });
+    assert.equal(badCh.status, 400);
+
+    // 5. Secret redaction & preservation across GET and PATCH
+    const chRes = await app.request('/api/channels', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        name: 'Signed Hook',
+        type: 'webhook',
+        config: { url: webhookSite.url, secret: 'top-secret-hmac' },
+      }),
+    });
+    assert.equal(chRes.status, 201);
+    const { channel: createdCh } = (await chRes.json()) as {
+      channel: { id: string; config: { secret: string } };
+    };
+    assert.equal(createdCh.config.secret, REDACTED_MASK);
+
+    // Updating channel name while keeping masked secret preserves real secret in DB
+    const patchCh = await app.request(`/api/channels/${createdCh.id}`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({
+        name: 'Signed Hook v2',
+        config: { url: webhookSite.url, secret: REDACTED_MASK },
+      }),
+    });
+    assert.equal(patchCh.status, 200);
+    assert.equal(db.getChannel(createdCh.id)?.config.secret, 'top-secret-hmac');
+
+    // 6. Fallback selector + Conditional GET (ETag / 304)
+    const monRes = await app.request('/api/monitors', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        name: 'Fallback + 304',
+        url: targetSite.url,
+        headers: { Authorization: 'Bearer super-secret-api-key' },
+        useConditionalGet: true,
+        extractMode: 'css_text',
+        selector: '#missing-primary',
+        selectorFallbacks: ['[itemprop="price"]'],
+        transform: 'number',
+        conditionOp: 'lt',
+        conditionValue: '35',
+        channelIds: [createdCh.id],
+      }),
+    });
+    assert.equal(monRes.status, 201);
+    const { monitor: createdMon } = (await monRes.json()) as {
+      monitor: { id: string; headers: Record<string, string> };
+    };
+    assert.equal(createdMon.headers.Authorization, REDACTED_MASK);
+    assert.equal(db.getMonitor(createdMon.id)?.headers.Authorization, 'Bearer super-secret-api-key');
+
+    const c1 = await scheduler.runMonitorCheck(createdMon.id);
+    assert.equal(c1.extractedValue, '29.99');
+    assert.equal(c1.conditionMet, true);
+    assert.equal(c1.monitor.lastEtag, '"v1"');
+
+    const c2 = await scheduler.runMonitorCheck(createdMon.id);
+    assert.equal(c2.monitor.lastStatusCode, 304);
+    assert.equal(targetHits, 2);
+
+    // 7. Agent push ingestion mode
+    const agentMonRes = await app.request('/api/monitors', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        name: 'Browser Agent Watch',
+        url: 'https://example.com/gated-product',
+        fetchMode: 'agent',
+        extractMode: 'css_text',
+        selector: '#stock',
+        conditionOp: 'contains',
+        conditionValue: 'In Stock',
+        channelIds: [createdCh.id],
+      }),
+    });
+    assert.equal(agentMonRes.status, 201);
+    const { monitor: agentMon } = (await agentMonRes.json()) as { monitor: { id: string } };
+
+    // Should not be picked up by scheduler.tick()
+    assert.equal(db.listDueMonitors(new Date().toISOString()).some((m) => m.id === agentMon.id), false);
+
+    const ingestRes = await app.request(`/api/monitors/${agentMon.id}/ingest`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ body: '<div id="stock">In Stock</div>', statusCode: 200 }),
+    });
+    assert.equal(ingestRes.status, 200);
+    const ingestJson = (await ingestRes.json()) as { conditionMet: boolean; notified: boolean };
+    assert.equal(ingestJson.conditionMet, true);
+    assert.equal(ingestJson.notified, true);
+    assert.equal(receivedAlerts.length, 2);
+  } finally {
+    db.close();
+    targetSite.server.close();
+    webhookSite.server.close();
   }
 });

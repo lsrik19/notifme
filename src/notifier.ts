@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { AppConfig } from './config.js';
 import type { NotifMeDB } from './db.js';
-import { validateOutboundUrl } from './security.js';
+import { assertSafeHost, validateOutboundUrl } from './security.js';
 import type { Channel, Monitor } from './types.js';
 
 export interface NotificationPayload {
@@ -306,6 +306,7 @@ export class NotifierService {
     if (!host || !to || !from) {
       throw new Error('Email SMTP host, from, and to are required');
     }
+    await assertSafeHost(host, this.config.allowPrivateNetworks);
 
     const { default: nodemailer } = await import('nodemailer');
     const transporter = nodemailer.createTransport({

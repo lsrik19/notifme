@@ -7,7 +7,7 @@ import { NotifierService } from './notifier.js';
 import { MonitorScheduler } from './scheduler.js';
 
 const config = loadConfig();
-const db = new NotifMeDB(config.dbPath);
+const db = new NotifMeDB(config.dbPath, config.encryptionSecret);
 const notifier = new NotifierService(db, config);
 const scheduler = new MonitorScheduler(db, notifier, config);
 const app = createApp({ db, notifier, scheduler, config });

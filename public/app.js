@@ -9,6 +9,7 @@
     filterQuery: '',
     filterStatus: 'all',
     extraRulesDraft: [],
+    browserStepsDraft: [],
   };
 
   const $ = (id) => document.getElementById(id);
@@ -335,13 +336,22 @@
   function syncMonitorFormVisibility() {
     const extractMode = $('m-extract-mode').value;
     const conditionOp = $('m-condition-op').value;
+    const fetchMode = $('m-fetch-mode').value;
+    const monitorId = $('m-id').value;
 
     $('field-selector').classList.toggle('hidden', extractMode === 'full_text');
+    $('field-fallbacks').classList.toggle('hidden', extractMode === 'full_text');
     $('field-attr-name').classList.toggle('hidden', extractMode !== 'css_attr');
     $('field-condition-value').classList.toggle(
       'hidden',
       conditionOp === 'exists' || conditionOp === 'not_exists' || conditionOp === 'changed'
     );
+    $('browser-workflow-box').classList.toggle('hidden', fetchMode !== 'browser');
+    $('agent-ingest-box').classList.toggle('hidden', fetchMode !== 'agent');
+    $('btn-inspect-page').disabled = fetchMode === 'agent';
+    $('m-agent-endpoint').textContent = monitorId
+      ? `POST ${window.location.origin}/api/monitors/${monitorId}/ingest`
+      : 'Save monitor first to generate ingest URL';
   }
 
   function renderExtraRules() {
@@ -415,6 +425,54 @@
     });
   }
 
+  function renderBrowserSteps() {
+    const container = $('m-browser-steps');
+    if (state.browserStepsDraft.length === 0) {
+      container.innerHTML = '';
+      return;
+    }
+    container.innerHTML = state.browserStepsDraft
+      .map(
+        (s, idx) => `
+      <div class="extra-rule-box" data-step-idx="${idx}">
+        <div class="extra-rule-top">
+          <select data-sfield="action" class="flex-1">
+            <option value="wait_selector" ${s.action === 'wait_selector' ? 'selected' : ''}>Wait Selector</option>
+            <option value="wait_ms" ${s.action === 'wait_ms' ? 'selected' : ''}>Wait (ms)</option>
+            <option value="click" ${s.action === 'click' ? 'selected' : ''}>Click</option>
+            <option value="fill" ${s.action === 'fill' ? 'selected' : ''}>Fill Input</option>
+            <option value="scroll" ${s.action === 'scroll' ? 'selected' : ''}>Scroll Page</option>
+          </select>
+          <button type="button" class="icon-btn" data-remove-step="${idx}">x</button>
+        </div>
+        <div class="field-row">
+          <input type="text" data-sfield="selector" class="flex-1" placeholder="CSS selector" value="${escapeHtml(s.selector || '')}" />
+          <input type="text" data-sfield="value" class="flex-1" placeholder="Value / ms" value="${escapeHtml(s.value || (s.timeoutMs ? String(s.timeoutMs) : ''))}" />
+        </div>
+      </div>
+    `
+      )
+      .join('');
+    refreshCustomSelects();
+  }
+
+  function readBrowserStepsFromDom() {
+    return Array.from($('m-browser-steps').querySelectorAll('.extra-rule-box')).map((box) => {
+      const action = box.querySelector('[data-sfield="action"]').value;
+      const selector = box.querySelector('[data-sfield="selector"]').value.trim();
+      const rawVal = box.querySelector('[data-sfield="value"]').value.trim();
+      const step = { action };
+      if (selector) step.selector = selector;
+      if (action === 'wait_ms') {
+        const ms = Number(rawVal || 1000);
+        if (Number.isFinite(ms) && ms >= 50) step.timeoutMs = Math.min(15000, Math.round(ms));
+      } else if (rawVal) {
+        step.value = rawVal;
+      }
+      return step;
+    });
+  }
+
   function openMonitorModal(monitor = null) {
     $('monitor-modal-title').textContent = monitor ? `Edit: ${monitor.name}` : 'New Monitor';
     $('m-id').value = monitor?.id || '';
@@ -426,9 +484,19 @@
         ? JSON.stringify(monitor.headers, null, 2)
         : '';
     $('m-body').value = monitor?.body || '';
+    $('m-proxy-url').value = monitor?.proxyUrl || '';
+    $('m-conditional-get').checked = Boolean(monitor?.useConditionalGet);
     $('m-fetch-mode').value = monitor?.fetchMode || 'http';
+    $('m-intercept-url').value = monitor?.interceptUrlPattern || '';
+    state.browserStepsDraft = Array.isArray(monitor?.browserSteps)
+      ? monitor.browserSteps.map((s) => ({ ...s }))
+      : [];
+    renderBrowserSteps();
     $('m-extract-mode').value = monitor?.extractMode || 'css_text';
     $('m-selector').value = monitor?.selector || '';
+    $('m-selector-fallbacks').value = Array.isArray(monitor?.selectorFallbacks)
+      ? monitor.selectorFallbacks.join('\n')
+      : '';
     $('m-attr-name').value = monitor?.attrName || '';
     $('m-transform').value = monitor?.transform || 'trim';
     $('m-condition-op').value = monitor?.conditionOp || 'contains';
@@ -441,10 +509,14 @@
     $('m-trigger-mode').value = monitor?.triggerMode || 'on_transition';
     $('m-interval').value = String(monitor?.intervalSeconds ?? 300);
     $('m-cooldown').value = String(monitor?.cooldownMinutes ?? 60);
+    $('m-quiet-start').value = monitor?.quietHoursStart || '';
+    $('m-quiet-end').value = monitor?.quietHoursEnd || '';
+    $('m-jitter').value = String(monitor?.jitterPercent ?? 10);
     $('m-message-template').value = monitor?.messageTemplate || '';
     $('m-case-sensitive').checked = Boolean(monitor?.caseSensitive);
     $('m-notify-recovery').checked = Boolean(monitor?.notifyOnRecovery);
     $('m-allow-http-error').checked = Boolean(monitor?.allowHttpError);
+    $('m-warn-missing').checked = Boolean(monitor?.warnOnMissingSelector);
     $('m-enabled').checked = monitor ? monitor.enabled : true;
 
     renderMonitorChannelCheckboxes(monitor?.channelIds || []);
@@ -495,8 +567,15 @@
           headers,
           body: $('m-body').value.trim() || null,
           fetchMode: $('m-fetch-mode').value,
+          browserSteps: readBrowserStepsFromDom(),
+          interceptUrlPattern: $('m-intercept-url').value.trim() || null,
+          proxyUrl: $('m-proxy-url').value.trim() || null,
           extractMode: $('m-extract-mode').value,
           selector: $('m-selector').value.trim(),
+          selectorFallbacks: $('m-selector-fallbacks')
+            .value.split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean),
           attrName: $('m-attr-name').value.trim() || null,
           transform: $('m-transform').value,
           conditionOp: $('m-condition-op').value,
@@ -786,8 +865,22 @@
     $('btn-enable-push').addEventListener('click', () => void enableBrowserPush());
     $('btn-refresh-history').addEventListener('click', () => void refreshAll());
 
+    $('m-fetch-mode').addEventListener('change', syncMonitorFormVisibility);
     $('m-extract-mode').addEventListener('change', syncMonitorFormVisibility);
     $('m-condition-op').addEventListener('change', syncMonitorFormVisibility);
+    $('btn-add-step').addEventListener('click', () => {
+      state.browserStepsDraft = readBrowserStepsFromDom();
+      state.browserStepsDraft.push({ action: 'wait_selector', selector: '' });
+      renderBrowserSteps();
+    });
+    $('m-browser-steps').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-remove-step]');
+      if (!btn) return;
+      const idx = Number(btn.dataset.removeStep);
+      state.browserStepsDraft = readBrowserStepsFromDom();
+      state.browserStepsDraft.splice(idx, 1);
+      renderBrowserSteps();
+    });
     $('btn-inspect-page').addEventListener('click', () => void runInspect(true));
     $('btn-test-extract').addEventListener('click', () => void runInspect(false));
     $('selector-candidates').addEventListener('click', (e) => {
@@ -924,8 +1017,20 @@
         headers,
         body: $('m-body').value.trim() || null,
         fetchMode: $('m-fetch-mode').value,
+        browserSteps: readBrowserStepsFromDom(),
+        interceptUrlPattern: $('m-intercept-url').value.trim() || null,
+        proxyUrl: $('m-proxy-url').value.trim() || null,
+        useConditionalGet: $('m-conditional-get').checked,
+        jitterPercent: Number($('m-jitter').value || 0),
+        quietHoursStart: $('m-quiet-start').value.trim() || null,
+        quietHoursEnd: $('m-quiet-end').value.trim() || null,
+        warnOnMissingSelector: $('m-warn-missing').checked,
         extractMode: $('m-extract-mode').value,
         selector: $('m-selector').value.trim(),
+        selectorFallbacks: $('m-selector-fallbacks')
+          .value.split('\n')
+          .map((s) => s.trim())
+          .filter(Boolean),
         attrName: $('m-attr-name').value.trim() || null,
         transform: $('m-transform').value,
         conditionOp: $('m-condition-op').value,

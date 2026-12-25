@@ -1,4 +1,4 @@
-export type FetchMode = 'http' | 'browser';
+export type FetchMode = 'http' | 'browser' | 'agent';
 
 export type ExtractMode =
   | 'css_text'
@@ -31,6 +31,15 @@ export type TriggerMode = 'on_transition' | 'always_cooldown' | 'on_change';
 
 export type RulesLogic = 'AND' | 'OR';
 
+export type BrowserStepAction = 'wait_selector' | 'wait_ms' | 'click' | 'fill' | 'scroll';
+
+export interface BrowserStep {
+  action: BrowserStepAction;
+  selector?: string;
+  value?: string;
+  timeoutMs?: number;
+}
+
 export interface MonitorRule {
   label?: string;
   extractMode: ExtractMode;
@@ -60,8 +69,17 @@ export interface Monitor {
   headers: Record<string, string>;
   body: string | null;
   fetchMode: FetchMode;
+  browserSteps: BrowserStep[];
+  interceptUrlPattern: string | null;
+  proxyUrl: string | null;
+  useConditionalGet: boolean;
+  jitterPercent: number;
+  quietHoursStart: string | null;
+  quietHoursEnd: string | null;
+  warnOnMissingSelector: boolean;
   extractMode: ExtractMode;
   selector: string;
+  selectorFallbacks: string[];
   attrName: string | null;
   regexPattern: string | null;
   transform: ValueTransform;
@@ -87,6 +105,8 @@ export interface Monitor {
   nextCheckAt: string | null;
   lastError: string | null;
   lastStatusCode: number | null;
+  lastEtag: string | null;
+  lastModified: string | null;
   consecutiveErrors: number;
   createdAt: string;
   updatedAt: string;
@@ -99,8 +119,17 @@ export interface MonitorInput {
   headers?: Record<string, string>;
   body?: string | null;
   fetchMode?: FetchMode;
+  browserSteps?: BrowserStep[];
+  interceptUrlPattern?: string | null;
+  proxyUrl?: string | null;
+  useConditionalGet?: boolean;
+  jitterPercent?: number;
+  quietHoursStart?: string | null;
+  quietHoursEnd?: string | null;
+  warnOnMissingSelector?: boolean;
   extractMode?: ExtractMode;
   selector?: string;
+  selectorFallbacks?: string[];
   attrName?: string | null;
   regexPattern?: string | null;
   transform?: ValueTransform;
@@ -171,6 +200,7 @@ export interface RuleInspectBreakdown {
   label: string;
   extractedValue: string | null;
   exists: boolean;
+  matchedSelector?: string;
   conditionMet?: boolean;
   conditionReason?: string;
 }

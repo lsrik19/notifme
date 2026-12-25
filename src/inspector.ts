@@ -1,9 +1,11 @@
 import { createRequire } from 'node:module';
 import type * as CheerioNS from 'cheerio';
+import { Agent, fetch as undiciFetch, ProxyAgent, type Dispatcher } from 'undici';
 import type { AppConfig } from './config.js';
 import { applyTransform, evaluateCondition } from './condition.js';
-import { validateOutboundUrl } from './security.js';
+import { createSafeLookup, validateOutboundUrl } from './security.js';
 import type {
+  BrowserStep,
   ConditionOperator,
   ExtractMode,
   FetchMode,
@@ -23,11 +25,30 @@ function getCheerio(): typeof CheerioNS {
   return cachedCheerio;
 }
 
+const safeAgentCache = new Map<boolean, Agent>();
+function getSafeAgent(allowPrivateNetworks: boolean): Agent {
+  let agent = safeAgentCache.get(allowPrivateNetworks);
+  if (!agent) {
+    agent = new Agent({
+      connect: {
+        lookup: createSafeLookup(allowPrivateNetworks) as never,
+      },
+    });
+    safeAgentCache.set(allowPrivateNetworks, agent);
+  }
+  return agent;
+}
+
 export interface FetchPageOptions {
   method?: 'GET' | 'POST';
   headers?: Record<string, string>;
   body?: string | null;
   fetchMode?: FetchMode;
+  browserSteps?: BrowserStep[];
+  interceptUrlPattern?: string | null;
+  proxyUrl?: string | null;
+  etag?: string | null;
+  lastModified?: string | null;
   waitMs?: number;
 }
 
@@ -37,9 +58,12 @@ export interface FetchedPage {
   contentType: string;
   body: string;
   durationMs: number;
+  notModified?: boolean;
+  etag?: string | null;
+  lastModified?: string | null;
 }
 
-/** Fetches a target URL via Fast HTTP (with redirect SSRF re-checks) or optional Playwright. */
+/** Fetches a target URL via DNS-pinned HTTP (with 304 & proxy support) or pooled Playwright. */
 export async function fetchPage(
   url: string,
   options: FetchPageOptions,
@@ -47,6 +71,10 @@ export async function fetchPage(
 ): Promise<FetchedPage> {
   const start = Date.now();
   const mode = options.fetchMode ?? 'http';
+
+  if (mode === 'agent') {
+    throw new Error('Agent push monitors receive checks via POST /api/monitors/:id/ingest');
+  }
 
   if (mode === 'browser') {
     return fetchWithBrowser(url, options, config, start);
@@ -64,59 +92,94 @@ async function fetchWithHttp(
   let currentUrl = rawUrl;
   const maxRedirects = 5;
 
-  for (let hop = 0; hop <= maxRedirects; hop++) {
-    const validated = await validateOutboundUrl(currentUrl, config.allowPrivateNetworks);
-
-    const headers = new Headers({
-      'User-Agent': config.userAgent,
-      Accept: 'text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.8',
-      'Accept-Language': 'en-US,en;q=0.9',
-    });
-
-    if (options.headers) {
-      for (const [k, v] of Object.entries(options.headers)) {
-        if (k.trim()) headers.set(k.trim(), v);
-      }
-    }
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), config.requestTimeoutMs);
-
-    try {
-      const method = hop === 0 ? options.method ?? 'GET' : 'GET';
-      const response = await fetch(validated.toString(), {
-        method,
-        headers,
-        body: hop === 0 && method === 'POST' ? options.body ?? undefined : undefined,
-        redirect: 'manual',
-        signal: controller.signal,
-      });
-
-      if (response.status >= 300 && response.status < 400) {
-        const location = response.headers.get('location');
-        if (!location) {
-          throw new Error(`Redirect (${response.status}) missing Location header`);
-        }
-        currentUrl = new URL(location, validated).toString();
-        continue;
-      }
-
-      const contentType = response.headers.get('content-type') || 'text/html';
-      const body = await readBodyWithLimit(response, 5 * 1024 * 1024);
-
-      return {
-        finalUrl: validated.toString(),
-        statusCode: response.status,
-        contentType,
-        body,
-        durationMs: Date.now() - startTime,
-      };
-    } finally {
-      clearTimeout(timer);
-    }
+  let dispatcher: Dispatcher = getSafeAgent(config.allowPrivateNetworks);
+  let proxyAgent: ProxyAgent | null = null;
+  if (options.proxyUrl) {
+    await validateOutboundUrl(options.proxyUrl, config.allowPrivateNetworks);
+    proxyAgent = new ProxyAgent(options.proxyUrl);
+    dispatcher = proxyAgent;
   }
 
-  throw new Error('Too many redirects');
+  try {
+    for (let hop = 0; hop <= maxRedirects; hop++) {
+      const validated = await validateOutboundUrl(currentUrl, config.allowPrivateNetworks);
+
+      const headers = new Headers({
+        'User-Agent': config.userAgent,
+        Accept: 'text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+      });
+
+      if (hop === 0) {
+        if (options.etag) headers.set('If-None-Match', options.etag);
+        if (options.lastModified) headers.set('If-Modified-Since', options.lastModified);
+      }
+
+      if (options.headers) {
+        for (const [k, v] of Object.entries(options.headers)) {
+          if (k.trim()) headers.set(k.trim(), v);
+        }
+      }
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), config.requestTimeoutMs);
+
+      try {
+        const method = hop === 0 ? options.method ?? 'GET' : 'GET';
+        const response = await undiciFetch(validated.toString(), {
+          method,
+          headers,
+          body: hop === 0 && method === 'POST' ? options.body ?? undefined : undefined,
+          redirect: 'manual',
+          dispatcher,
+          signal: controller.signal,
+        });
+
+        if (response.status === 304) {
+          return {
+            finalUrl: validated.toString(),
+            statusCode: 304,
+            contentType: 'text/plain',
+            body: '',
+            durationMs: Date.now() - startTime,
+            notModified: true,
+            etag: response.headers.get('etag') ?? options.etag ?? null,
+            lastModified: response.headers.get('last-modified') ?? options.lastModified ?? null,
+          };
+        }
+
+        if (response.status >= 300 && response.status < 400) {
+          const location = response.headers.get('location');
+          if (!location) {
+            throw new Error(`Redirect (${response.status}) missing Location header`);
+          }
+          currentUrl = new URL(location, validated).toString();
+          continue;
+        }
+
+        const contentType = response.headers.get('content-type') || 'text/html';
+        const body = await readBodyWithLimit(response as unknown as Response, 5 * 1024 * 1024);
+
+        return {
+          finalUrl: validated.toString(),
+          statusCode: response.status,
+          contentType,
+          body,
+          durationMs: Date.now() - startTime,
+          etag: response.headers.get('etag'),
+          lastModified: response.headers.get('last-modified'),
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    throw new Error('Too many redirects');
+  } finally {
+    if (proxyAgent) {
+      await proxyAgent.close().catch(() => {});
+    }
+  }
 }
 
 async function readBodyWithLimit(response: Response, maxBytes: number): Promise<string> {
@@ -168,14 +231,28 @@ type PageLike = {
   route?: (
     url: string | RegExp | ((url: URL) => boolean),
     handler: (route: {
-      request: () => { isNavigationRequest: () => boolean; method: () => string };
+      request: () => { isNavigationRequest: () => boolean; method: () => string; url: () => string };
       continue: (overrides?: Record<string, unknown>) => Promise<void>;
+      abort: (errorCode?: string) => Promise<void>;
     }) => Promise<void> | void
   ) => Promise<void>;
+  on?: (
+    event: string,
+    handler: (res: {
+      url: () => string;
+      status: () => number;
+      headers: () => Record<string, string>;
+      text: () => Promise<string>;
+    }) => void
+  ) => void;
   goto: (
     url: string,
     opts?: Record<string, unknown>
   ) => Promise<{ status: () => number; headers: () => Record<string, string> } | null>;
+  waitForSelector?: (selector: string, opts?: Record<string, unknown>) => Promise<unknown>;
+  click?: (selector: string, opts?: Record<string, unknown>) => Promise<void>;
+  fill?: (selector: string, value: string, opts?: Record<string, unknown>) => Promise<void>;
+  evaluate?: (fn: string | (() => void)) => Promise<unknown>;
   waitForTimeout: (ms: number) => Promise<void>;
   content: () => Promise<string>;
   url: () => string;
@@ -245,23 +322,64 @@ async function fetchWithBrowser(
   startTime: number
 ): Promise<FetchedPage> {
   const validated = await validateOutboundUrl(rawUrl, config.allowPrivateNetworks);
+  if (options.proxyUrl) {
+    await validateOutboundUrl(options.proxyUrl, config.allowPrivateNetworks);
+  }
 
   // Serialize headless browser checks to prevent simultaneous Chromium memory spikes
   const run = browserQueue.then(async () => {
     const browser = await getSharedBrowser(config);
-    const context = await browser.newContext({
+    const contextOpts: Record<string, unknown> = {
       userAgent: config.userAgent,
       extraHTTPHeaders: options.headers,
-    });
+    };
+    if (options.proxyUrl) {
+      contextOpts.proxy = { server: options.proxyUrl };
+    }
+    const context = await browser.newContext(contextOpts);
     try {
       const page = await context.newPage();
 
-      if (options.method === 'POST' && page.route) {
-        let handled = false;
+      let interceptedBody: string | null = null;
+      let interceptedContentType: string | null = null;
+      let interceptedStatus: number | null = null;
+      const pattern = options.interceptUrlPattern?.trim() || null;
+
+      if (pattern && page.on) {
+        page.on('response', (res) => {
+          void (async () => {
+            try {
+              const resUrl = res.url();
+              if (!resUrl.includes(pattern)) return;
+              const bodyText = await res.text();
+              if (Buffer.byteLength(bodyText, 'utf8') <= 5 * 1024 * 1024) {
+                interceptedBody = bodyText;
+                interceptedStatus = res.status();
+                interceptedContentType =
+                  res.headers()['content-type'] || 'application/json';
+              }
+            } catch {
+              // Ignore unread response stream errors
+            }
+          })();
+        });
+      }
+
+      if (page.route) {
+        let initialNavHandled = false;
         await page.route('**/*', async (route) => {
           const req = route.request();
-          if (!handled && req.isNavigationRequest()) {
-            handled = true;
+          const reqUrl = req.url();
+          if (reqUrl.startsWith('http://') || reqUrl.startsWith('https://')) {
+            try {
+              await validateOutboundUrl(reqUrl, config.allowPrivateNetworks);
+            } catch {
+              await route.abort('blockedbyclient');
+              return;
+            }
+          }
+          if (options.method === 'POST' && !initialNavHandled && req.isNavigationRequest()) {
+            initialNavHandled = true;
             await route.continue({
               method: 'POST',
               postData: options.body ?? undefined,
@@ -276,20 +394,40 @@ async function fetchWithBrowser(
         waitUntil: 'domcontentloaded',
         timeout: config.requestTimeoutMs,
       });
-      await page.waitForTimeout(Math.min(5000, options.waitMs ?? 1500));
 
-      const body = await page.content();
+      const steps = options.browserSteps ?? [];
+      if (steps.length > 0) {
+        for (const step of steps) {
+          const timeout = Math.min(15000, step.timeoutMs ?? 5000);
+          if (step.action === 'wait_ms') {
+            await page.waitForTimeout(Math.min(10000, step.timeoutMs ?? 1000));
+          } else if (step.action === 'wait_selector' && step.selector && page.waitForSelector) {
+            await page.waitForSelector(step.selector, { timeout });
+          } else if (step.action === 'click' && step.selector && page.click) {
+            await page.click(step.selector, { timeout });
+          } else if (step.action === 'fill' && step.selector && page.fill) {
+            await page.fill(step.selector, step.value ?? '', { timeout });
+          } else if (step.action === 'scroll' && page.evaluate) {
+            await page.evaluate('window.scrollBy(0, window.innerHeight || 800)');
+          }
+        }
+      } else {
+        await page.waitForTimeout(Math.min(5000, options.waitMs ?? 1500));
+      }
+
+      const body = interceptedBody ?? (await page.content());
       if (Buffer.byteLength(body, 'utf8') > 5 * 1024 * 1024) {
         throw new Error('Response body exceeded 5MB limit');
       }
 
-      const statusCode = res?.status() ?? 200;
-      const headers = res?.headers() ?? {};
+      const statusCode = interceptedStatus ?? res?.status() ?? 200;
+      const contentType =
+        interceptedContentType ?? res?.headers()['content-type'] ?? 'text/html';
 
       return {
         finalUrl: page.url() || validated.toString(),
         statusCode,
-        contentType: headers['content-type'] || 'text/html',
+        contentType,
         body,
         durationMs: Date.now() - startTime,
       };
@@ -802,17 +940,25 @@ export interface EvaluatedRulesResult {
 }
 
 /**
- * Evaluates a monitor's primary rule and any extra rules against a single fetched response,
- * combining results using AND or OR logic.
+ * Evaluates a monitor's primary rule (with optional fallback selectors) and any extra rules
+ * against a single fetched response, combining results using AND or OR logic.
  */
 export function evaluateMonitorRules(params: {
   body: string;
   contentType: string;
   rules: MonitorRule[];
   rulesLogic: RulesLogic;
+  primaryFallbacks?: string[];
   previousRuleValues?: Array<string | null>;
 }): EvaluatedRulesResult {
-  const { body, contentType, rules, rulesLogic, previousRuleValues = [] } = params;
+  const {
+    body,
+    contentType,
+    rules,
+    rulesLogic,
+    primaryFallbacks = [],
+    previousRuleValues = [],
+  } = params;
 
   const results: Array<{
     label: string;
@@ -820,17 +966,40 @@ export function evaluateMonitorRules(params: {
     rawValue: string | null;
     exists: boolean;
     matchCount: number;
+    matchedSelector?: string;
     met: boolean;
     reason: string;
   }> = rules.map((rule, idx) => {
     const label = rule.label?.trim() || `Rule ${idx + 1}`;
-    const extracted = extractValue(body, contentType, {
+    const candidateSelectors =
+      idx === 0 && primaryFallbacks.length > 0
+        ? [rule.selector, ...primaryFallbacks.map((s) => s.trim()).filter(Boolean)]
+        : [rule.selector];
+
+    let extracted = extractValue(body, contentType, {
       extractMode: rule.extractMode,
-      selector: rule.selector,
+      selector: candidateSelectors[0] ?? '',
       attrName: rule.attrName,
       regexPattern: rule.regexPattern,
       transform: rule.transform,
     });
+    let matchedSelector = extracted.exists ? candidateSelectors[0] : undefined;
+
+    for (let sIdx = 1; !extracted.exists && sIdx < candidateSelectors.length; sIdx++) {
+      const nextTry = extractValue(body, contentType, {
+        extractMode: rule.extractMode,
+        selector: candidateSelectors[sIdx],
+        attrName: rule.attrName,
+        regexPattern: rule.regexPattern,
+        transform: rule.transform,
+      });
+      if (nextTry.exists) {
+        extracted = nextTry;
+        matchedSelector = candidateSelectors[sIdx];
+        break;
+      }
+    }
+
     const evalResult = evaluateCondition({
       operator: rule.conditionOp,
       expected: rule.conditionValue,
@@ -845,6 +1014,7 @@ export function evaluateMonitorRules(params: {
       rawValue: extracted.rawValue,
       exists: extracted.exists,
       matchCount: extracted.matchCount,
+      matchedSelector,
       met: evalResult.met,
       reason: evalResult.reason,
     };
@@ -865,6 +1035,7 @@ export function evaluateMonitorRules(params: {
           label: only.label,
           extractedValue: only.value,
           exists: only.exists,
+          matchedSelector: only.matchedSelector,
           conditionMet: only.met,
           conditionReason: only.reason,
         },
@@ -900,6 +1071,7 @@ export function evaluateMonitorRules(params: {
       label: r.label,
       extractedValue: r.value,
       exists: r.exists,
+      matchedSelector: r.matchedSelector,
       conditionMet: r.met,
       conditionReason: r.reason,
     })),
@@ -989,22 +1161,58 @@ export function validateRuleSyntax(
   }
 }
 
-/** Validates a monitor's primary rule and any extra rules before persistence. */
+/** Validates a monitor's primary rule, fallback selectors, and any extra rules before persistence. */
 export function validateMonitorRulesInput(input: {
   extractMode?: ExtractMode;
   selector?: string;
+  selectorFallbacks?: string[];
   attrName?: string | null;
   regexPattern?: string | null;
   conditionOp?: ConditionOperator;
   conditionValue?: string;
   caseSensitive?: boolean;
   extraRules?: MonitorRule[];
+  proxyUrl?: string | null;
+  quietHoursStart?: string | null;
+  quietHoursEnd?: string | null;
 }): void {
   validateRuleSyntax(input, 'Primary rule');
+  if (Array.isArray(input.selectorFallbacks)) {
+    input.selectorFallbacks.forEach((fb, idx) => {
+      if (!fb.trim()) return;
+      validateRuleSyntax(
+        {
+          extractMode: input.extractMode,
+          selector: fb,
+          attrName: input.attrName,
+          regexPattern: input.extractMode === 'regex' ? fb : null,
+        },
+        `Fallback selector ${idx + 1}`
+      );
+    });
+  }
   if (Array.isArray(input.extraRules)) {
     input.extraRules.forEach((rule, idx) => {
       validateRuleSyntax(rule, rule.label?.trim() || `Extra rule ${idx + 1}`);
     });
+  }
+  if (input.proxyUrl) {
+    let parsed: URL;
+    try {
+      parsed = new URL(input.proxyUrl);
+    } catch {
+      throw new Error('Invalid proxyUrl format');
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('proxyUrl must use http: or https:');
+    }
+  }
+  const timeRe = /^([01]\d|2[0-3]):[0-5]\d$/;
+  if (input.quietHoursStart && !timeRe.test(input.quietHoursStart)) {
+    throw new Error('quietHoursStart must be HH:MM (24h)');
+  }
+  if (input.quietHoursEnd && !timeRe.test(input.quietHoursEnd)) {
+    throw new Error('quietHoursEnd must be HH:MM (24h)');
   }
 }
 
@@ -1015,8 +1223,12 @@ export async function inspectUrl(
     headers?: Record<string, string>;
     body?: string | null;
     fetchMode?: FetchMode;
+    browserSteps?: BrowserStep[];
+    interceptUrlPattern?: string | null;
+    proxyUrl?: string | null;
     extractMode?: ExtractMode;
     selector?: string;
+    selectorFallbacks?: string[];
     attrName?: string | null;
     regexPattern?: string | null;
     transform?: ValueTransform;
@@ -1039,6 +1251,9 @@ export async function inspectUrl(
       headers: params.headers,
       body: params.body,
       fetchMode: params.fetchMode,
+      browserSteps: params.browserSteps,
+      interceptUrlPattern: params.interceptUrlPattern,
+      proxyUrl: params.proxyUrl,
     },
     config
   );
@@ -1062,6 +1277,7 @@ export async function inspectUrl(
     contentType: fetched.contentType,
     rules: allRules,
     rulesLogic: params.rulesLogic ?? 'AND',
+    primaryFallbacks: params.selectorFallbacks,
   });
 
   const isHtml = fetched.contentType.includes('html') || fetched.body.trimStart().startsWith('<');

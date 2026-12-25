@@ -163,14 +163,32 @@
                     <select id="m-fetch-mode">
                       <option value="http">HTTP</option>
                       <option value="browser">Browser (JS)</option>
+                      <option value="agent">Agent Push</option>
                     </select>
                   </div>
                   <button type="button" id="btn-inspect-page" class="btn btn-secondary btn-sm">
                     Inspect
                   </button>
                 </div>
+                <div id="browser-workflow-box" class="hidden">
+                  <div class="field">
+                    <label for="m-intercept-url">Intercept API URL (optional)</label>
+                    <input id="m-intercept-url" type="text" placeholder="/api/stock or graphql" />
+                  </div>
+                  <div class="field">
+                    <div class="inline-header">
+                      <label>Browser Steps</label>
+                      <button type="button" id="btn-add-step" class="btn btn-secondary btn-sm">+ Step</button>
+                    </div>
+                    <div id="m-browser-steps" class="extra-rules-list"></div>
+                  </div>
+                </div>
+                <div id="agent-ingest-box" class="field hidden">
+                  <label>Agent Ingest Endpoint</label>
+                  <code id="m-agent-endpoint">Save monitor first to generate ingest URL</code>
+                </div>
                 <details class="advanced-details">
-                  <summary>Headers / Body</summary>
+                  <summary>Headers / Body / Proxy / 304</summary>
                   <div class="field">
                     <label for="m-headers">Headers (JSON)</label>
                     <textarea id="m-headers" rows="2" placeholder='{"Authorization": "..."}'></textarea>
@@ -179,6 +197,14 @@
                     <label for="m-body">Body</label>
                     <textarea id="m-body" rows="2" placeholder='{"key": "value"}'></textarea>
                   </div>
+                  <div class="field">
+                    <label for="m-proxy-url">Proxy URL (optional)</label>
+                    <input id="m-proxy-url" type="url" placeholder="http://user:pass@host:port" />
+                  </div>
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="m-conditional-get" />
+                    Conditional GET (ETag / 304)
+                  </label>
                 </details>
               </div>
 
@@ -218,6 +244,10 @@
                     </button>
                   </div>
                   <div id="selector-candidates" class="selector-candidates hidden"></div>
+                </div>
+                <div class="field" id="field-fallbacks">
+                  <label for="m-selector-fallbacks">Fallback Selectors (one per line, optional)</label>
+                  <textarea id="m-selector-fallbacks" rows="2" placeholder="[itemprop='price']"></textarea>
                 </div>
                 <div class="field hidden" id="field-attr-name">
                   <label for="m-attr-name">Attribute</label>
@@ -289,10 +319,24 @@
                 </div>
 
                 <details class="advanced-details">
-                  <summary>Message / Case / Recovery</summary>
+                  <summary>Message / Quiet Hours / Guards</summary>
                   <div class="field">
                     <label for="m-message-template">Template ({{name}}, {{value}}, {{previous}}, {{url}})</label>
                     <textarea id="m-message-template" rows="2"></textarea>
+                  </div>
+                  <div class="field-row">
+                    <div class="field flex-1">
+                      <label for="m-quiet-start">Quiet Start (HH:MM)</label>
+                      <input id="m-quiet-start" type="text" placeholder="23:00" />
+                    </div>
+                    <div class="field flex-1">
+                      <label for="m-quiet-end">Quiet End (HH:MM)</label>
+                      <input id="m-quiet-end" type="text" placeholder="07:00" />
+                    </div>
+                    <div class="field w-110">
+                      <label for="m-jitter">Jitter (%)</label>
+                      <input id="m-jitter" type="number" min="0" max="50" value="10" />
+                    </div>
                   </div>
                   <div class="field-row">
                     <label class="checkbox-inline">
@@ -306,6 +350,10 @@
                     <label class="checkbox-inline">
                       <input type="checkbox" id="m-allow-http-error" />
                       Allow HTTP 4xx/5xx
+                    </label>
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="m-warn-missing" />
+                      Warn on 0 matches
                     </label>
                   </div>
                 </details>

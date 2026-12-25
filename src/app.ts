@@ -11,8 +11,18 @@ import { eventBus } from './events.js';
 import { inspectUrl, validateMonitorRulesInput } from './inspector.js';
 import type { NotifierService } from './notifier.js';
 import type { MonitorScheduler } from './scheduler.js';
-import { safeCompare, signAuthToken, verifyAuthToken } from './security.js';
-import type { ChannelType } from './types.js';
+import {
+  LoginRateLimiter,
+  mergeRedactedChannelConfig,
+  mergeRedactedMonitorHeaders,
+  redactChannelConfig,
+  redactMonitorHeaders,
+  REDACTED_MASK,
+  safeCompare,
+  signAuthToken,
+  verifyAuthToken,
+} from './security.js';
+import type { Channel, ChannelType, Monitor } from './types.js';
 
 const AUTH_COOKIE = 'notifme_session';
 
@@ -57,15 +67,31 @@ const monitorRuleSchema = z.object({
   caseSensitive: z.boolean().optional().default(false),
 });
 
+const browserStepSchema = z.object({
+  action: z.enum(['wait_selector', 'wait_ms', 'click', 'fill', 'scroll']),
+  selector: z.string().max(400).optional(),
+  value: z.string().max(1000).optional(),
+  timeoutMs: z.number().int().min(50).max(15000).optional(),
+});
+
 const monitorSchema = z.object({
   name: z.string().trim().min(1).max(160),
   url: z.string().trim().url(),
   method: z.enum(['GET', 'POST']).optional().default('GET'),
   headers: z.record(z.string()).optional().default({}),
   body: z.string().nullable().optional().default(null),
-  fetchMode: z.enum(['http', 'browser']).optional().default('http'),
+  fetchMode: z.enum(['http', 'browser', 'agent']).optional().default('http'),
+  browserSteps: z.array(browserStepSchema).max(20).optional().default([]),
+  interceptUrlPattern: z.string().max(300).nullable().optional().default(null),
+  proxyUrl: z.string().trim().max(400).nullable().optional().default(null),
+  useConditionalGet: z.boolean().optional().default(false),
+  jitterPercent: z.number().int().min(0).max(50).optional().default(10),
+  quietHoursStart: z.string().nullable().optional().default(null),
+  quietHoursEnd: z.string().nullable().optional().default(null),
+  warnOnMissingSelector: z.boolean().optional().default(false),
   extractMode: extractModeEnum.optional().default('css_text'),
   selector: z.string().optional().default(''),
+  selectorFallbacks: z.array(z.string().max(400)).max(10).optional().default([]),
   attrName: z.string().nullable().optional().default(null),
   regexPattern: z.string().nullable().optional().default(null),
   transform: transformEnum.optional().default('trim'),
@@ -94,14 +120,103 @@ const channelSchema = z.object({
   enabled: z.boolean().optional().default(true),
 });
 
+function validateChannelConfig(type: ChannelType, config: Record<string, unknown>): void {
+  switch (type) {
+    case 'ntfy': {
+      const schema = z.object({
+        server: z.string().trim().url().optional().default('https://ntfy.sh'),
+        topic: z.string().trim().min(1, 'ntfy topic is required').max(128),
+        token: z.string().optional(),
+      });
+      const res = schema.safeParse(config);
+      if (!res.success) throw new Error(res.error.errors[0]?.message || 'Invalid ntfy config');
+      break;
+    }
+    case 'discord':
+    case 'slack': {
+      const schema = z.object({
+        webhookUrl: z.string().trim().url(`${type} webhookUrl must be a valid URL`),
+      });
+      const res = schema.safeParse(config);
+      if (!res.success) throw new Error(res.error.errors[0]?.message || `Invalid ${type} config`);
+      break;
+    }
+    case 'telegram': {
+      const schema = z.object({
+        botToken: z.string().trim().min(5, 'Telegram botToken is required'),
+        chatId: z.union([z.string().trim().min(1), z.number()]),
+      });
+      const res = schema.safeParse(config);
+      if (!res.success) throw new Error(res.error.errors[0]?.message || 'Invalid telegram config');
+      break;
+    }
+    case 'webhook': {
+      const schema = z.object({
+        url: z.string().trim().url('Webhook url must be a valid URL'),
+        secret: z.string().optional(),
+      });
+      const res = schema.safeParse(config);
+      if (!res.success) throw new Error(res.error.errors[0]?.message || 'Invalid webhook config');
+      break;
+    }
+    case 'email': {
+      const schema = z.object({
+        host: z.string().trim().min(1, 'SMTP host is required'),
+        port: z.coerce.number().int().min(1).max(65535).optional().default(587),
+        from: z.string().trim().min(1, 'SMTP from address is required'),
+        to: z.string().trim().min(1, 'SMTP to address is required'),
+        user: z.string().optional(),
+        pass: z.string().optional(),
+        secure: z.boolean().optional(),
+      });
+      const res = schema.safeParse(config);
+      if (!res.success) throw new Error(res.error.errors[0]?.message || 'Invalid email config');
+      break;
+    }
+    case 'web_push':
+      break;
+  }
+}
+
+function sanitizeChannel(ch: Channel): Channel {
+  return {
+    ...ch,
+    config: redactChannelConfig(ch.config),
+  };
+}
+
+function sanitizeMonitor(m: Monitor): Monitor {
+  let proxyUrl = m.proxyUrl;
+  if (proxyUrl) {
+    try {
+      const u = new URL(proxyUrl);
+      if (u.password) {
+        u.password = REDACTED_MASK;
+        proxyUrl = u.toString();
+      }
+    } catch {
+      proxyUrl = REDACTED_MASK;
+    }
+  }
+  return {
+    ...m,
+    headers: redactMonitorHeaders(m.headers),
+    proxyUrl,
+  };
+}
+
 const inspectSchema = z.object({
   url: z.string().trim().url(),
   method: z.enum(['GET', 'POST']).optional().default('GET'),
   headers: z.record(z.string()).optional().default({}),
   body: z.string().nullable().optional().default(null),
-  fetchMode: z.enum(['http', 'browser']).optional().default('http'),
+  fetchMode: z.enum(['http', 'browser', 'agent']).optional().default('http'),
+  browserSteps: z.array(browserStepSchema).max(20).optional().default([]),
+  interceptUrlPattern: z.string().max(300).nullable().optional().default(null),
+  proxyUrl: z.string().trim().max(400).nullable().optional().default(null),
   extractMode: extractModeEnum.optional().default('css_text'),
   selector: z.string().optional().default(''),
+  selectorFallbacks: z.array(z.string().max(400)).max(10).optional().default([]),
   attrName: z.string().nullable().optional().default(null),
   regexPattern: z.string().nullable().optional().default(null),
   transform: transformEnum.optional().default('trim'),
@@ -128,6 +243,7 @@ export function createApp(deps: AppDependencies): Hono {
   const publicDir = deps.publicDir || path.resolve(process.cwd(), 'public');
   const app = new Hono();
   const startedAt = Date.now();
+  const loginLimiter = new LoginRateLimiter();
 
   const isAuthenticated = (c: Parameters<Parameters<Hono['use']>[1]>[0]): boolean => {
     if (!config.adminPassword) return true;
@@ -168,17 +284,35 @@ export function createApp(deps: AppDependencies): Hono {
     if (!config.adminPassword) {
       return c.json({ ok: true, authenticated: true });
     }
+    const clientIp =
+      c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ||
+      c.req.header('x-real-ip') ||
+      'local';
+    const check = loginLimiter.checkBlocked(clientIp);
+    if (check.blocked) {
+      c.header('Retry-After', String(check.retryAfterSec));
+      return c.json(
+        { error: `Too many failed attempts. Retry in ${check.retryAfterSec}s.` },
+        429
+      );
+    }
+
     const body = await c.req.json().catch(() => ({}));
     const password = typeof body?.password === 'string' ? body.password : '';
     if (!safeCompare(password, config.adminPassword)) {
+      loginLimiter.recordFailure(clientIp);
       return c.json({ error: 'Invalid password' }, 401);
     }
-    const token = signAuthToken(config.adminPassword, config.sessionSecret);
+    loginLimiter.reset(clientIp);
+    const token = signAuthToken(config.adminPassword, config.sessionSecret, config.tokenTtlMs);
+    const isHttps =
+      c.req.header('x-forwarded-proto') === 'https' || c.req.url.startsWith('https://');
     setCookie(c, AUTH_COOKIE, token, {
       httpOnly: true,
       sameSite: 'Lax',
+      secure: isHttps,
       path: '/',
-      maxAge: 60 * 60 * 24 * 14,
+      maxAge: Math.floor(config.tokenTtlMs / 1000),
     });
     return c.json({ ok: true, authenticated: true });
   });
@@ -232,7 +366,7 @@ export function createApp(deps: AppDependencies): Hono {
 
   // Monitors CRUD
   app.get('/api/monitors', (c) => {
-    return c.json({ monitors: db.listMonitors() });
+    return c.json({ monitors: db.listMonitors().map(sanitizeMonitor) });
   });
 
   app.post('/api/monitors', async (c) => {
@@ -248,7 +382,7 @@ export function createApp(deps: AppDependencies): Hono {
     }
     const monitor = db.createMonitor(parsed.data);
     eventBus.publish('monitor_changed', { action: 'created', monitorId: monitor.id });
-    return c.json({ monitor }, 201);
+    return c.json({ monitor: sanitizeMonitor(monitor) }, 201);
   });
 
   app.patch('/api/monitors/:id', async (c) => {
@@ -260,26 +394,52 @@ export function createApp(deps: AppDependencies): Hono {
     if (!parsed.success) {
       return c.json({ error: 'Invalid update payload', details: parsed.error.flatten() }, 400);
     }
+
+    const updateData = { ...parsed.data };
+    if (updateData.headers) {
+      updateData.headers = mergeRedactedMonitorHeaders(updateData.headers, existing.headers);
+    }
+    if (updateData.proxyUrl && existing.proxyUrl) {
+      try {
+        const incomingUrl = new URL(updateData.proxyUrl);
+        if (decodeURIComponent(incomingUrl.password) === REDACTED_MASK || incomingUrl.password === REDACTED_MASK) {
+          updateData.proxyUrl = existing.proxyUrl;
+        }
+      } catch {
+        if (updateData.proxyUrl === REDACTED_MASK) {
+          updateData.proxyUrl = existing.proxyUrl;
+        }
+      }
+    }
+
     const mergedForValidation = {
-      extractMode: parsed.data.extractMode ?? existing.extractMode,
-      selector: parsed.data.selector ?? existing.selector,
-      attrName: parsed.data.attrName !== undefined ? parsed.data.attrName : existing.attrName,
+      extractMode: updateData.extractMode ?? existing.extractMode,
+      selector: updateData.selector ?? existing.selector,
+      selectorFallbacks: updateData.selectorFallbacks ?? existing.selectorFallbacks,
+      attrName: updateData.attrName !== undefined ? updateData.attrName : existing.attrName,
       regexPattern:
-        parsed.data.regexPattern !== undefined ? parsed.data.regexPattern : existing.regexPattern,
-      conditionOp: parsed.data.conditionOp ?? existing.conditionOp,
-      conditionValue: parsed.data.conditionValue ?? existing.conditionValue,
-      caseSensitive: parsed.data.caseSensitive ?? existing.caseSensitive,
-      extraRules: parsed.data.extraRules ?? existing.extraRules,
+        updateData.regexPattern !== undefined ? updateData.regexPattern : existing.regexPattern,
+      conditionOp: updateData.conditionOp ?? existing.conditionOp,
+      conditionValue: updateData.conditionValue ?? existing.conditionValue,
+      caseSensitive: updateData.caseSensitive ?? existing.caseSensitive,
+      extraRules: updateData.extraRules ?? existing.extraRules,
+      proxyUrl: updateData.proxyUrl !== undefined ? updateData.proxyUrl : existing.proxyUrl,
+      quietHoursStart:
+        updateData.quietHoursStart !== undefined
+          ? updateData.quietHoursStart
+          : existing.quietHoursStart,
+      quietHoursEnd:
+        updateData.quietHoursEnd !== undefined ? updateData.quietHoursEnd : existing.quietHoursEnd,
     };
     try {
       validateMonitorRulesInput(mergedForValidation);
     } catch (err) {
       return c.json({ error: (err as Error).message }, 400);
     }
-    const monitor = db.updateMonitor(id, parsed.data);
+    const monitor = db.updateMonitor(id, updateData);
     if (!monitor) return c.json({ error: 'Monitor not found' }, 404);
     eventBus.publish('monitor_changed', { action: 'updated', monitorId: monitor.id });
-    return c.json({ monitor });
+    return c.json({ monitor: sanitizeMonitor(monitor) });
   });
 
   app.delete('/api/monitors/:id', (c) => {
@@ -296,7 +456,29 @@ export function createApp(deps: AppDependencies): Hono {
     const forceNotify = Boolean(body?.forceNotify);
     try {
       const result = await scheduler.runMonitorCheck(id, forceNotify);
-      return c.json(result);
+      return c.json({ ...result, monitor: sanitizeMonitor(result.monitor) });
+    } catch (err) {
+      const message = (err as Error).message;
+      const status = message === 'Monitor not found' ? 404 : 400;
+      return c.json({ error: message }, status);
+    }
+  });
+
+  // External agent / browser-extension push ingestion endpoint
+  app.post('/api/monitors/:id/ingest', async (c) => {
+    const id = c.req.param('id');
+    const raw = await c.req.json().catch(() => null);
+    if (!raw || typeof raw !== 'object') {
+      return c.json({ error: 'Invalid ingest JSON payload' }, 400);
+    }
+    try {
+      const result = await scheduler.processIngest(id, {
+        body: typeof raw.body === 'string' ? raw.body : undefined,
+        contentType: typeof raw.contentType === 'string' ? raw.contentType : undefined,
+        statusCode: typeof raw.statusCode === 'number' ? raw.statusCode : undefined,
+        extractedValue: typeof raw.extractedValue === 'string' ? raw.extractedValue : undefined,
+      });
+      return c.json({ ...result, monitor: sanitizeMonitor(result.monitor) });
     } catch (err) {
       const message = (err as Error).message;
       const status = message === 'Monitor not found' ? 404 : 400;
@@ -322,8 +504,17 @@ export function createApp(deps: AppDependencies): Hono {
       headers: existing.headers,
       body: existing.body,
       fetchMode: existing.fetchMode,
+      browserSteps: existing.browserSteps,
+      interceptUrlPattern: existing.interceptUrlPattern,
+      proxyUrl: existing.proxyUrl,
+      useConditionalGet: existing.useConditionalGet,
+      jitterPercent: existing.jitterPercent,
+      quietHoursStart: existing.quietHoursStart,
+      quietHoursEnd: existing.quietHoursEnd,
+      warnOnMissingSelector: existing.warnOnMissingSelector,
       extractMode: existing.extractMode,
       selector: existing.selector,
+      selectorFallbacks: existing.selectorFallbacks,
       attrName: existing.attrName,
       regexPattern: existing.regexPattern,
       transform: existing.transform,
@@ -342,7 +533,7 @@ export function createApp(deps: AppDependencies): Hono {
       messageTemplate: existing.messageTemplate,
     });
     eventBus.publish('monitor_changed', { action: 'created', monitorId: cloned.id });
-    return c.json({ monitor: cloned }, 201);
+    return c.json({ monitor: sanitizeMonitor(cloned) }, 201);
   });
 
   app.post('/api/monitors/check-all', async (c) => {
@@ -350,13 +541,13 @@ export function createApp(deps: AppDependencies): Hono {
     return c.json({ ok: true, ...result });
   });
 
-  // Export & Import configuration (channels + monitors)
+  // Export & Import configuration (channels + monitors, secrets redacted)
   app.get('/api/export', (c) => {
     return c.json({
       version: 1,
       exportedAt: new Date().toISOString(),
-      channels: db.listChannels(),
-      monitors: db.listMonitors(),
+      channels: db.listChannels().map(sanitizeChannel),
+      monitors: db.listMonitors().map(sanitizeMonitor),
     });
   });
 
@@ -375,6 +566,11 @@ export function createApp(deps: AppDependencies): Hono {
     for (const ch of rawChannels) {
       const parsed = channelSchema.safeParse(ch);
       if (!parsed.success) continue;
+      try {
+        validateChannelConfig(parsed.data.type as ChannelType, parsed.data.config);
+      } catch {
+        continue;
+      }
       const created = db.createChannel({
         name: parsed.data.name,
         type: parsed.data.type as ChannelType,
@@ -412,7 +608,7 @@ export function createApp(deps: AppDependencies): Hono {
 
   // Channels CRUD + Test
   app.get('/api/channels', (c) => {
-    return c.json({ channels: db.listChannels() });
+    return c.json({ channels: db.listChannels().map(sanitizeChannel) });
   });
 
   app.post('/api/channels', async (c) => {
@@ -421,6 +617,11 @@ export function createApp(deps: AppDependencies): Hono {
     if (!parsed.success) {
       return c.json({ error: 'Invalid channel payload', details: parsed.error.flatten() }, 400);
     }
+    try {
+      validateChannelConfig(parsed.data.type as ChannelType, parsed.data.config);
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 400);
+    }
     const channel = db.createChannel({
       name: parsed.data.name,
       type: parsed.data.type as ChannelType,
@@ -428,20 +629,31 @@ export function createApp(deps: AppDependencies): Hono {
       enabled: parsed.data.enabled,
     });
     eventBus.publish('channel_changed', { action: 'created', channelId: channel.id });
-    return c.json({ channel }, 201);
+    return c.json({ channel: sanitizeChannel(channel) }, 201);
   });
 
   app.patch('/api/channels/:id', async (c) => {
     const id = c.req.param('id');
+    const existing = db.getChannel(id);
+    if (!existing) return c.json({ error: 'Channel not found' }, 404);
     const raw = await c.req.json().catch(() => null);
     const parsed = channelSchema.partial().safeParse(raw);
     if (!parsed.success) {
       return c.json({ error: 'Invalid channel update', details: parsed.error.flatten() }, 400);
     }
-    const channel = db.updateChannel(id, parsed.data);
+    const nextType = (parsed.data.type ?? existing.type) as ChannelType;
+    const mergedConfig = parsed.data.config
+      ? mergeRedactedChannelConfig(parsed.data.config, existing.config)
+      : existing.config;
+    try {
+      validateChannelConfig(nextType, mergedConfig);
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 400);
+    }
+    const channel = db.updateChannel(id, { ...parsed.data, config: mergedConfig });
     if (!channel) return c.json({ error: 'Channel not found' }, 404);
     eventBus.publish('channel_changed', { action: 'updated', channelId: channel.id });
-    return c.json({ channel });
+    return c.json({ channel: sanitizeChannel(channel) });
   });
 
   app.delete('/api/channels/:id', (c) => {

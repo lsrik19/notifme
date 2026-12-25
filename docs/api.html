@@ -27,8 +27,10 @@
         <tr><td><code>HOST</code></td><td><code>0.0.0.0</code></td><td>Bind address</td></tr>
         <tr><td><code>DATA_DIR</code></td><td><code>./data</code></td><td>SQLite directory</td></tr>
         <tr><td><code>DB_PATH</code></td><td><code>&lt;DATA_DIR&gt;/notifme.db</code></td><td>Override SQLite path</td></tr>
-        <tr><td><code>ADMIN_PASSWORD</code></td><td>unset</td><td>Enables login cookie / Bearer auth</td></tr>
+        <tr><td><code>ADMIN_PASSWORD</code></td><td>unset</td><td>Enables login cookie / Bearer auth (rate-limited)</td></tr>
         <tr><td><code>SESSION_SECRET</code></td><td><code>ADMIN_PASSWORD</code></td><td>Cookie signing secret</td></tr>
+        <tr><td><code>ENCRYPTION_KEY</code></td><td><code>SESSION_SECRET</code></td><td>AES-256-GCM key for SQLite secrets</td></tr>
+        <tr><td><code>TOKEN_TTL_MS</code></td><td><code>1209600000</code></td><td>Auth token lifetime in ms (14d)</td></tr>
         <tr><td><code>ALLOW_PRIVATE_NETWORKS</code></td><td><code>false</code></td><td>Allow localhost/private IPs</td></tr>
         <tr><td><code>CHECK_TICK_MS</code></td><td><code>10000</code></td><td>Scheduler poll interval (ms)</td></tr>
         <tr><td><code>MAX_CONCURRENT_CHECKS</code></td><td><code>5</code></td><td>Worker pool concurrency</td></tr>
@@ -52,6 +54,7 @@
         <tr><td><code>PATCH /api/monitors/:id</code></td><td>Update monitor</td></tr>
         <tr><td><code>DELETE /api/monitors/:id</code></td><td>Delete monitor</td></tr>
         <tr><td><code>POST /api/monitors/:id/check</code></td><td>Run immediate check</td></tr>
+        <tr><td><code>POST /api/monitors/:id/ingest</code></td><td>Push HTML/JSON or value for <code>agent</code> monitors</td></tr>
         <tr><td><code>POST /api/monitors/:id/clone</code></td><td>Clone monitor (paused)</td></tr>
         <tr><td><code>POST /api/monitors/check-all</code></td><td>Run all enabled monitors</td></tr>
         <tr><td><code>GET /api/monitors/:id/logs</code></td><td>Check logs</td></tr>

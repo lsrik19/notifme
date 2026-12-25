@@ -2,7 +2,16 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import {
+  decryptChannelConfig,
+  decryptMonitorHeaders,
+  decryptValue,
+  encryptChannelConfig,
+  encryptMonitorHeaders,
+  encryptValue,
+} from './security.js';
 import type {
+  BrowserStep,
   Channel,
   ChannelType,
   CheckLog,
@@ -24,8 +33,10 @@ export class NotifMeDB {
   private db: DatabaseSync;
   private checkLogInsertCount = 0;
   private notifLogInsertCount = 0;
+  private encryptionSecret: string;
 
-  constructor(dbPath: string) {
+  constructor(dbPath: string, encryptionSecret = 'notifme-local-secret') {
+    this.encryptionSecret = encryptionSecret;
     if (dbPath !== ':memory:') {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     }
@@ -134,6 +145,17 @@ export class NotifMeDB {
       ['allow_http_error', 'INTEGER NOT NULL DEFAULT 0'],
       ['last_rule_values_json', "TEXT NOT NULL DEFAULT '[]'"],
       ['consecutive_errors', 'INTEGER NOT NULL DEFAULT 0'],
+      ['browser_steps_json', "TEXT NOT NULL DEFAULT '[]'"],
+      ['intercept_url_pattern', 'TEXT'],
+      ['proxy_url', 'TEXT'],
+      ['use_conditional_get', 'INTEGER NOT NULL DEFAULT 0'],
+      ['jitter_percent', 'INTEGER NOT NULL DEFAULT 10'],
+      ['quiet_hours_start', 'TEXT'],
+      ['quiet_hours_end', 'TEXT'],
+      ['warn_on_missing_selector', 'INTEGER NOT NULL DEFAULT 0'],
+      ['selector_fallbacks_json', "TEXT NOT NULL DEFAULT '[]'"],
+      ['last_etag', 'TEXT'],
+      ['last_modified', 'TEXT'],
     ]);
   }
 
@@ -165,16 +187,29 @@ export class NotifMeDB {
   }
 
   private mapMonitor(row: Record<string, unknown>): Monitor {
+    const rawHeaders = safeParseJson<Record<string, string>>(row.headers_json, {});
+    const rawProxy = row.proxy_url != null ? String(row.proxy_url) : null;
+
     return {
       id: String(row.id),
       name: String(row.name),
       url: String(row.url),
       method: row.method === 'POST' ? 'POST' : 'GET',
-      headers: safeParseJson<Record<string, string>>(row.headers_json, {}),
+      headers: decryptMonitorHeaders(rawHeaders, this.encryptionSecret),
       body: row.body != null ? String(row.body) : null,
       fetchMode: (row.fetch_mode as FetchMode) || 'http',
+      browserSteps: safeParseJson<BrowserStep[]>(row.browser_steps_json, []),
+      interceptUrlPattern:
+        row.intercept_url_pattern != null ? String(row.intercept_url_pattern) : null,
+      proxyUrl: rawProxy ? decryptValue(rawProxy, this.encryptionSecret) : null,
+      useConditionalGet: Boolean(row.use_conditional_get),
+      jitterPercent: Number(row.jitter_percent ?? 10),
+      quietHoursStart: row.quiet_hours_start != null ? String(row.quiet_hours_start) : null,
+      quietHoursEnd: row.quiet_hours_end != null ? String(row.quiet_hours_end) : null,
+      warnOnMissingSelector: Boolean(row.warn_on_missing_selector),
       extractMode: (row.extract_mode as ExtractMode) || 'css_text',
       selector: String(row.selector ?? ''),
+      selectorFallbacks: safeParseJson<string[]>(row.selector_fallbacks_json, []),
       attrName: row.attr_name != null ? String(row.attr_name) : null,
       regexPattern: row.regex_pattern != null ? String(row.regex_pattern) : null,
       transform: (row.transform as ValueTransform) || 'trim',
@@ -203,6 +238,8 @@ export class NotifMeDB {
       nextCheckAt: row.next_check_at != null ? String(row.next_check_at) : null,
       lastError: row.last_error != null ? String(row.last_error) : null,
       lastStatusCode: row.last_status_code != null ? Number(row.last_status_code) : null,
+      lastEtag: row.last_etag != null ? String(row.last_etag) : null,
+      lastModified: row.last_modified != null ? String(row.last_modified) : null,
       consecutiveErrors: Number(row.consecutive_errors ?? 0),
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
@@ -230,7 +267,7 @@ export class NotifMeDB {
     const rows = this.db
       .prepare(
         `SELECT * FROM monitors
-         WHERE enabled = 1 AND (next_check_at IS NULL OR next_check_at <= ?)
+         WHERE enabled = 1 AND fetch_mode != 'agent' AND (next_check_at IS NULL OR next_check_at <= ?)
          ORDER BY COALESCE(next_check_at, '') ASC`
       )
       .all(nowIso) as Array<Record<string, unknown>>;
@@ -248,28 +285,42 @@ export class NotifMeDB {
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
     const enabled = input.enabled ?? true;
-    const nextCheckAt = enabled ? now : null;
+    const fetchMode = input.fetchMode ?? 'http';
+    const nextCheckAt = enabled && fetchMode !== 'agent' ? now : null;
+    const encHeaders = encryptMonitorHeaders(input.headers ?? {}, this.encryptionSecret);
+    const encProxy = input.proxyUrl ? encryptValue(input.proxyUrl, this.encryptionSecret) : null;
 
     this.db
       .prepare(
         `INSERT INTO monitors (
-          id, name, url, method, headers_json, body, fetch_mode, extract_mode,
-          selector, attr_name, regex_pattern, transform, condition_op, condition_value,
-          case_sensitive, extra_rules_json, rules_logic, trigger_mode, cooldown_minutes,
-          interval_seconds, notify_on_recovery, allow_http_error, enabled, channel_ids_json, message_template,
-          next_check_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          id, name, url, method, headers_json, body, fetch_mode,
+          browser_steps_json, intercept_url_pattern, proxy_url, use_conditional_get,
+          jitter_percent, quiet_hours_start, quiet_hours_end, warn_on_missing_selector,
+          extract_mode, selector, selector_fallbacks_json, attr_name, regex_pattern, transform,
+          condition_op, condition_value, case_sensitive, extra_rules_json, rules_logic,
+          trigger_mode, cooldown_minutes, interval_seconds, notify_on_recovery, allow_http_error,
+          enabled, channel_ids_json, message_template, next_check_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
         input.name,
         input.url,
         input.method ?? 'GET',
-        JSON.stringify(input.headers ?? {}),
+        JSON.stringify(encHeaders),
         input.body ?? null,
-        input.fetchMode ?? 'http',
+        fetchMode,
+        JSON.stringify(input.browserSteps ?? []),
+        input.interceptUrlPattern ?? null,
+        encProxy,
+        input.useConditionalGet ? 1 : 0,
+        Math.min(50, Math.max(0, input.jitterPercent ?? 10)),
+        input.quietHoursStart ?? null,
+        input.quietHoursEnd ?? null,
+        input.warnOnMissingSelector ? 1 : 0,
         input.extractMode ?? 'css_text',
         input.selector ?? '',
+        JSON.stringify(input.selectorFallbacks ?? []),
         input.attrName ?? null,
         input.regexPattern ?? null,
         input.transform ?? 'trim',
@@ -300,16 +351,20 @@ export class NotifMeDB {
 
     const now = new Date().toISOString();
     const enabled = input.enabled !== undefined ? input.enabled : existing.enabled;
+    const fetchMode = input.fetchMode ?? existing.fetchMode;
     const intervalSeconds = Math.max(10, input.intervalSeconds ?? existing.intervalSeconds);
-    const nextCheckAt = enabled
-      ? existing.nextCheckAt ?? now
-      : null;
+    const nextCheckAt = enabled && fetchMode !== 'agent' ? existing.nextCheckAt ?? now : null;
+    const encHeaders = encryptMonitorHeaders(input.headers ?? existing.headers, this.encryptionSecret);
+    const nextProxy = input.proxyUrl !== undefined ? input.proxyUrl : existing.proxyUrl;
+    const encProxy = nextProxy ? encryptValue(nextProxy, this.encryptionSecret) : null;
 
     this.db
       .prepare(
         `UPDATE monitors SET
-          name = ?, url = ?, method = ?, headers_json = ?, body = ?,
-          fetch_mode = ?, extract_mode = ?, selector = ?, attr_name = ?,
+          name = ?, url = ?, method = ?, headers_json = ?, body = ?, fetch_mode = ?,
+          browser_steps_json = ?, intercept_url_pattern = ?, proxy_url = ?, use_conditional_get = ?,
+          jitter_percent = ?, quiet_hours_start = ?, quiet_hours_end = ?, warn_on_missing_selector = ?,
+          extract_mode = ?, selector = ?, selector_fallbacks_json = ?, attr_name = ?,
           regex_pattern = ?, transform = ?, condition_op = ?, condition_value = ?,
           case_sensitive = ?, extra_rules_json = ?, rules_logic = ?,
           trigger_mode = ?, cooldown_minutes = ?, interval_seconds = ?,
@@ -321,11 +376,22 @@ export class NotifMeDB {
         input.name ?? existing.name,
         input.url ?? existing.url,
         input.method ?? existing.method,
-        JSON.stringify(input.headers ?? existing.headers),
+        JSON.stringify(encHeaders),
         input.body !== undefined ? input.body : existing.body,
-        input.fetchMode ?? existing.fetchMode,
+        fetchMode,
+        JSON.stringify(input.browserSteps ?? existing.browserSteps),
+        input.interceptUrlPattern !== undefined
+          ? input.interceptUrlPattern
+          : existing.interceptUrlPattern,
+        encProxy,
+        (input.useConditionalGet ?? existing.useConditionalGet) ? 1 : 0,
+        Math.min(50, Math.max(0, input.jitterPercent ?? existing.jitterPercent)),
+        input.quietHoursStart !== undefined ? input.quietHoursStart : existing.quietHoursStart,
+        input.quietHoursEnd !== undefined ? input.quietHoursEnd : existing.quietHoursEnd,
+        (input.warnOnMissingSelector ?? existing.warnOnMissingSelector) ? 1 : 0,
         input.extractMode ?? existing.extractMode,
         input.selector ?? existing.selector,
+        JSON.stringify(input.selectorFallbacks ?? existing.selectorFallbacks),
         input.attrName !== undefined ? input.attrName : existing.attrName,
         input.regexPattern !== undefined ? input.regexPattern : existing.regexPattern,
         input.transform ?? existing.transform,
@@ -362,6 +428,8 @@ export class NotifMeDB {
       nextCheckAt: string | null;
       lastError: string | null;
       lastStatusCode: number | null;
+      lastEtag?: string | null;
+      lastModified?: string | null;
       consecutiveErrors?: number;
     }
   ): void {
@@ -377,6 +445,8 @@ export class NotifMeDB {
           next_check_at = ?,
           last_error = ?,
           last_status_code = ?,
+          last_etag = COALESCE(?, last_etag),
+          last_modified = COALESCE(?, last_modified),
           consecutive_errors = ?,
           updated_at = ?
         WHERE id = ?`
@@ -391,6 +461,8 @@ export class NotifMeDB {
         state.nextCheckAt,
         state.lastError,
         state.lastStatusCode,
+        state.lastEtag ?? null,
+        state.lastModified ?? null,
         state.consecutiveErrors ?? 0,
         state.lastCheckedAt,
         id
@@ -420,7 +492,6 @@ export class NotifMeDB {
         entry.error
       );
 
-    // Prune periodically (every 20 inserts) to keep log writes fast
     this.checkLogInsertCount++;
     if (this.checkLogInsertCount % 20 === 0) {
       this.db
@@ -459,7 +530,10 @@ export class NotifMeDB {
       id: String(r.id),
       name: String(r.name),
       type: r.type as ChannelType,
-      config: safeParseJson<Record<string, unknown>>(r.config_json, {}),
+      config: decryptChannelConfig(
+        safeParseJson<Record<string, unknown>>(r.config_json, {}),
+        this.encryptionSecret
+      ),
       enabled: Boolean(r.enabled),
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
@@ -475,7 +549,10 @@ export class NotifMeDB {
       id: String(row.id),
       name: String(row.name),
       type: row.type as ChannelType,
-      config: safeParseJson<Record<string, unknown>>(row.config_json, {}),
+      config: decryptChannelConfig(
+        safeParseJson<Record<string, unknown>>(row.config_json, {}),
+        this.encryptionSecret
+      ),
       enabled: Boolean(row.enabled),
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
@@ -490,12 +567,13 @@ export class NotifMeDB {
   }): Channel {
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
+    const encCfg = encryptChannelConfig(input.config ?? {}, this.encryptionSecret);
     this.db
       .prepare(
         `INSERT INTO channels (id, name, type, config_json, enabled, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(id, input.name, input.type, JSON.stringify(input.config ?? {}), input.enabled ?? true ? 1 : 0, now, now);
+      .run(id, input.name, input.type, JSON.stringify(encCfg), input.enabled ?? true ? 1 : 0, now, now);
     return this.getChannel(id)!;
   }
 
@@ -506,6 +584,7 @@ export class NotifMeDB {
     const existing = this.getChannel(id);
     if (!existing) return null;
     const now = new Date().toISOString();
+    const encCfg = encryptChannelConfig(input.config ?? existing.config, this.encryptionSecret);
     this.db
       .prepare(
         `UPDATE channels SET name = ?, type = ?, config_json = ?, enabled = ?, updated_at = ? WHERE id = ?`
@@ -513,7 +592,7 @@ export class NotifMeDB {
       .run(
         input.name ?? existing.name,
         input.type ?? existing.type,
-        JSON.stringify(input.config ?? existing.config),
+        JSON.stringify(encCfg),
         (input.enabled ?? existing.enabled) ? 1 : 0,
         now,
         id
@@ -592,7 +671,6 @@ export class NotifMeDB {
         entry.sentAt
       );
 
-    // Prune periodically (every 20 inserts) to keep alert logging fast
     this.notifLogInsertCount++;
     if (this.notifLogInsertCount % 20 === 0) {
       this.db

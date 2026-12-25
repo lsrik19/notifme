@@ -50,14 +50,19 @@
       <code>exists</code>, <code>not_exists</code>, <code>changed</code>.
     </p>
 
-    <h2>Multi-Rule &amp; Trigger Behavior</h2>
+    <h2>Workflow &amp; Fetch Modes</h2>
     <ul>
+      <li><strong>HTTP</strong>: Fast DNS-pinned fetch with optional proxy URL and conditional <code>ETag</code> / <code>304 Not Modified</code> support.</li>
+      <li><strong>Browser (JS)</strong>: Pooled Playwright headless browser supporting interactive steps (<code>wait_selector</code>, <code>wait_ms</code>, <code>click</code>, <code>fill</code>, <code>scroll</code>) and background API interception (<code>interceptUrlPattern</code>).</li>
+      <li><strong>Agent Push</strong>: External browser extensions or scripts push payloads to <code>POST /api/monitors/:id/ingest</code>.</li>
+      <li><strong>Fallback Selectors</strong>: Ordered secondary selectors tried automatically if the primary selector returns 0 matches.</li>
       <li><strong>Extra Rules</strong>: Combine multiple rules against one HTTP fetch with <code>AND</code> or <code>OR</code>.</li>
       <li><strong>on_transition</strong>: Notify once when condition flips false → true.</li>
       <li><strong>always_cooldown</strong>: Notify every true check after <code>cooldownMinutes</code>.</li>
       <li><strong>on_change</strong>: Notify when extracted value changes while condition is true.</li>
       <li><strong>notifyOnRecovery</strong>: Also notify when condition returns true → false.</li>
       <li><strong>allowHttpError</strong>: Off by default; HTTP 4xx/5xx responses pause evaluation with exponential backoff to prevent false positives.</li>
+      <li><strong>Quiet Hours &amp; Jitter</strong>: Optional <code>HH:MM</code> DND window and randomized polling jitter (<code>±10%</code> default).</li>
     </ul>
   </body>
 </html>
