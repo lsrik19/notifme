@@ -1,7 +1,3 @@
-<p>
-  <img src="public/logo-192.png" alt="NotifMe" width="48" />
-</p>
-
 # NotifMe
 
 Self-hosted website inspection and condition-based notification server (`Node.js 22.5+`, SQLite, Hono).
